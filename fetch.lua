@@ -1,0 +1,326 @@
+--
+-- fetch.lua
+--
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
+premake.modules.fetch = {}
+local m = premake.modules.fetch
+m._VERSION = "0.1.0"
+local p = premake
+
+--
+-- Determine the type of source. If the source is not of a known type, then it will return nil.
+--
+-- @param source Source table
+-- @return Type of source or nil
+--
+local determine_source_type = function(source)
+    if source.git ~= nil then
+        return "git"
+    elseif source.url ~= nil then
+        return "url"
+    else
+        return nil
+    end
+end
+
+--
+-- Redirect command output to null
+-- 
+-- @param command Command to redirect
+-- @return Command with output redirected to null
+--
+local function redirect_command(command)
+    if os.shell() == "cmd" then
+        return command .. " > NUL 2>&1"
+    elseif os.shell() == "posix" then
+        return command .. " > /dev/null 2>&1"
+    else
+        -- Unsupported shell type
+        p.warnOnce("fetch-shell-type-unsupported", "Unsupported shell type: %s", os.shell())
+        return command
+    end
+end
+
+local function fetch_git_source(name, source, options, target_dir)
+    -- Check if git is available
+    local git_available = os.execute(redirect_command("git --version"))
+    if not git_available then
+        return false, "Git is not available on this system"
+    end
+
+    local is_branch_checkout = source.git.branch ~= nil or source.git.tag ~= nil
+    
+    -- Check if the target directory already exists and has a .git directory
+    local has_git_repo = os.isdir(target_dir) and os.isdir(path.join(target_dir, ".git"))
+    local needs_clone = false
+
+    if has_git_repo then
+        -- Check if it's the desired repository by checking the remote URL
+        local remote_url_command = string.format('git -C "%s" config --get remote.origin.url', target_dir)
+        local remote_url_handle = os.outputof(remote_url_command)
+        local remote_url = remote_url_handle and remote_url_handle:match("^%s*(.-)%s*$") or ""
+
+        local function normalize_url(url)
+            url = url:match("^%s*(.-)%s*$") or ""
+            if url:sub(-4) == ".git" then
+                url = url:sub(1, -5)
+            end
+            return url:lower()
+        end
+
+        if normalize_url(remote_url) ~= normalize_url(source.git.url) then
+            -- Remove the contents of the target directory if it's not the desired repository
+            local ok = true
+            if os.isdir(target_dir) then
+                ok, err = os.rmdir(target_dir)
+            end
+
+            if ok then
+                ok, err = os.mkdir(target_dir)
+            end
+
+            if not ok then
+                p.error("Failed to prepare directory: " .. target_dir)
+            end
+            needs_clone = true
+        end
+    else
+        -- If the target directory exists, clean it out; otherwise create it
+        local ok = true
+        if os.isdir(target_dir) then
+            ok, err = os.rmdir(target_dir)
+        end
+
+        if ok then
+            ok, err = os.mkdir(target_dir)
+        end
+
+        if not ok then
+            p.error("Failed to prepare directory: " .. target_dir)
+        end
+
+        needs_clone = true
+    end
+
+    if is_branch_checkout then
+        if needs_clone then
+            local ref = source.git.branch or source.git.tag
+            local clone_command = string.format('git clone --depth 1 --branch "%s" "%s" "%s" --recursive', ref, source.git.url, target_dir)
+            local clone_success = os.execute(redirect_command(clone_command))
+            if not clone_success then
+                return false, "Failed to clone git repository with ref " .. ref
+            end
+        else
+            -- If the repository already exists and is the correct one, ensure we're on the correct branch/tag
+            local desired_ref = source.git.branch or source.git.tag
+
+            -- Compare SHAs instead of tag/commit, since in a detached HEAD state, rev-parse HEAD produces "HEAD"
+            -- instead of the actual tag or commit.
+
+            -- Get current HEAD commit SHA
+            local current_sha_handle = os.outputof(string.format('git -C "%s" rev-parse HEAD', target_dir))
+            local current_sha = current_sha_handle and current_sha_handle:match("^%s*(.-)%s*$") or ""
+
+            -- Dereference desired_ref (branch or annotated tag) to its target commit SHA
+            local desired_sha_cmd = string.format('git -C "%s" rev-parse --verify "%s^{commit}"', target_dir, desired_ref)
+            local desired_sha_handle = os.outputof(desired_sha_cmd)
+            local desired_sha = desired_sha_handle and desired_sha_handle:match("^%s*(.-)%s*$") or ""
+
+            if current_sha == "" or desired_sha == "" or current_sha ~= desired_sha then
+                -- Fetch tags and remote refs in case the desired ref is missing or updated
+                local fetch_command = string.format('git -C "%s" fetch --tags', target_dir)
+                local fetch_success = os.execute(redirect_command(fetch_command))
+                if not fetch_success then
+                    return false, "Failed to fetch git tags for repository"
+                end
+
+                -- Re-verify desired ref SHA after fetching
+                desired_sha_handle = os.outputof(desired_sha_cmd)
+                desired_sha = desired_sha_handle and desired_sha_handle:match("^%s*(.-)%s*$") or ""
+
+                if current_sha ~= desired_sha then
+                    local checkout_command = string.format('git -C "%s" checkout "%s"', target_dir, desired_ref)
+                    local checkout_success = os.execute(redirect_command(checkout_command))
+                    if not checkout_success then
+                        return false, "Failed to checkout git ref " .. desired_ref
+                    end
+                end
+            end
+        end
+
+
+        return true
+    else
+        if needs_clone then
+            local clone_command
+            if source.git.commit ~= nil then
+                clone_command = string.format('git clone "%s" "%s" --recursive', source.git.url, target_dir)
+            else
+                clone_command = string.format('git clone --depth 1 "%s" "%s" --recursive', source.git.url, target_dir)
+            end
+            local clone_success = os.execute(redirect_command(clone_command))
+            if not clone_success then
+                return false, "Failed to clone git repository"
+            end
+        end
+
+        local has_commit = source.git.commit ~= nil
+        if has_commit then
+            local current_commit_command = string.format('git -C "%s" rev-parse HEAD', target_dir)
+            local current_commit_handle = os.outputof(current_commit_command)
+            local current_commit = current_commit_handle and current_commit_handle:match("^%s*(.-)%s*$") or ""
+            if current_commit ~= source.git.commit then
+                -- Fetch the specific commit if it's not already present
+                local fetch_command = string.format('git -C "%s" fetch origin "%s"', target_dir, source.git.commit)
+                local fetch_success = os.execute(redirect_command(fetch_command))
+                if not fetch_success then
+                    return false, "Failed to fetch git commit " .. source.git.commit
+                end
+
+                local checkout_command = string.format('git -C "%s" checkout "%s"', target_dir, source.git.commit)
+                local checkout_success = os.execute(redirect_command(checkout_command))
+                if not checkout_success then
+                    return false, "Failed to checkout git commit " .. source.git.commit
+                end
+            end
+        else
+            -- If no specific commit is specified, ensure we're on the latest commit of the default branch
+            local pull_command = string.format('git -C "%s" pull', target_dir)
+            local pull_success = os.execute(redirect_command(pull_command))
+            if not pull_success then
+                return false, "Failed to pull latest changes from git repository"
+            end
+        end
+
+        return true
+    end
+end
+
+local function fetch_url_source(name, source, options, target_dir)
+    return false, "URL source type is not yet implemented"
+end
+
+local function fetch_sources(name, source, options, target_dir)
+    -- Check if the source is a git source
+    local source_type = determine_source_type(source)
+
+    local source_transformer = {
+        ["git"] = fetch_git_source,
+        ["url"] = fetch_url_source
+    }
+
+    local fetch_function = source_transformer[source_type]
+    if fetch_function == nil then
+        return false, "Unsupported source type for fetch: " .. tostring(source_type)
+    end
+
+    return fetch_function(name, source, options, target_dir)
+end
+
+local function sandboxed_include(file, options, host_workspace)
+    -- Determine what the existing workspaces are
+    local existing_workspaces = {}
+    for wks in p.global.eachWorkspace() do
+        existing_workspaces[wks.name] = wks
+    end
+
+    include(file)
+
+    -- If the current workspace is now different than host_workspace, then we know it was created by the included file.
+    -- The projects in these workspaces need to be moved to the host_workspace, and the workspace itself can be removed.
+    -- If the current workspace is the same as the host_workspace, then we know the included file just added projects to the existing workspace, and no further action is necessary.
+    local new_workspaces = {}
+    for wks in p.global.eachWorkspace() do
+        if existing_workspaces[wks.name] == nil then
+            new_workspaces[wks.name] = wks
+        end
+    end
+
+    -- Step 1: Lift all projects from the new workspace into the host workspace
+    for _, wks in pairs(new_workspaces) do
+        verbosef("Lifting projects from workspace " .. wks.name .. " into workspace " .. host_workspace.name)
+
+        local workspace_blocks = wks.blocks
+
+        for _, prj in ipairs(wks.projects) do
+            verbosef("Moving project " .. prj.name .. " into workspace " .. host_workspace.name)
+
+            local projects = host_workspace.projects
+            table.insert(projects, prj)
+            projects[prj.name] = prj
+
+            -- Prepend the workspace blocks to the project's blocks so that they are evaluated first
+            local translated_blocks = {}
+            for _, block in ipairs(workspace_blocks) do
+                local new_block = {}
+                for k, v in pairs(block) do
+                    new_block[k] = v
+                end
+                new_block._origin = prj
+
+                table.insert(translated_blocks, new_block)
+            end
+
+            prj.blocks = table.join(translated_blocks, prj.blocks)            
+            prj.workspace = host_workspace
+        end
+    end
+
+    -- Step 2: Remove the new workspace(s) from the global list of workspaces
+    local root = p.api.rootContainer()
+    local global_workspaces = root.workspaces
+
+    for _, wks in pairs(new_workspaces) do
+        verbosef("Removing workspace " .. wks.name .. " from global list of workspaces")
+        local idx = table.indexof(global_workspaces, wks)
+        if idx then
+            table.remove(global_workspaces, idx)
+        end
+        global_workspaces[wks.name] = nil
+    end
+
+    -- Step 3: Reactivate the original container
+    p.api._setContainer(host_workspace.class, host_workspace.name)
+end
+
+function _G.fetch(name, source, options)
+    local CACHE_DIR = path.join(_WORKING_DIR, ".premake", "fetch_cache")
+
+    if name == nil or type(name) ~= "string" then
+        error("fetch() name must be a string")
+    end
+    
+    if options ~= nil and type(options) ~= "table" then
+        error("fetch() options must be a table")
+    end
+    options = options or {}
+
+    if source == nil or type(source) ~= "table" then
+        error("fetch() source must be a table")
+    end
+
+    local in_workspace = p.api.scope.current and p.api.scope.current.class == p.workspace
+    if not in_workspace then
+        error("fetch() can only be called from a workspace context")
+    end
+
+    local cache_created, cache_create_err = os.mkdir(CACHE_DIR)
+    if not cache_created and cache_create_err then
+        error("Failed to create fetch cache directory: " .. cache_create_err)
+    end
+
+    local target_dir = path.join(CACHE_DIR, name)
+    local fetched, fetch_err = fetch_sources(name, source, options, target_dir)
+    if not fetched then
+        error("Failed to fetch source: " .. name .. ": " .. fetch_err)
+    end
+
+    local dependency_file = path.join(target_dir, "premake5.lua")
+    if os.isfile(dependency_file) then
+        sandboxed_include(dependency_file, options, p.api.scope.current)
+    end
+end
+
+return m
