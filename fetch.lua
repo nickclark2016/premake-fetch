@@ -18,6 +18,8 @@ local p = premake
 local determine_source_type = function(source)
     if source.git ~= nil then
         return "git"
+    elseif source.path ~= nil or source["local"] ~= nil then
+        return "path"
     elseif source.url ~= nil then
         return "url"
     else
@@ -48,6 +50,12 @@ local function fetch_git_source(name, source, options, target_dir)
     local git_available = os.execute(redirect_command("git --version"))
     if not git_available then
         return false, "Git is not available on this system"
+    end
+
+    local parent_dir = path.getdirectory(target_dir)
+    local cache_created, cache_create_err = os.mkdir(parent_dir)
+    if not cache_created and cache_create_err then
+        return false, "Failed to create fetch cache directory: " .. cache_create_err
     end
 
     local is_branch_checkout = source.git.branch ~= nil or source.git.tag ~= nil
@@ -151,7 +159,9 @@ local function fetch_git_source(name, source, options, target_dir)
         end
 
 
-        return true
+        local script_name = options and options.script or "premake5.lua"
+        local script_file = path.join(target_dir, script_name)
+        return true, script_file
     else
         if needs_clone then
             local clone_command
@@ -194,20 +204,54 @@ local function fetch_git_source(name, source, options, target_dir)
             end
         end
 
-        return true
+        local script_name = options and options.script or "premake5.lua"
+        local script_file = path.join(target_dir, script_name)
+        return true, script_file
     end
+end
+
+local function fetch_path_source(name, source, options, target_dir, caller_dir)
+    local raw_path = source.path or source["local"]
+    if type(raw_path) ~= "string" or raw_path:match("^%s*$") then
+        return false, "Local path source for '" .. name .. "' must specify a valid path string"
+    end
+
+    -- Resolve relative path against calling script directory
+    local resolved_path = raw_path
+    if not path.isabsolute(resolved_path) then
+        local base_dir = caller_dir or _SCRIPT_DIR or _WORKING_DIR
+        resolved_path = path.getabsolute(path.join(base_dir, raw_path))
+    end
+
+    -- Verify path exists
+    if not os.isdir(resolved_path) and not os.isfile(resolved_path) then
+        return false, "Local path does not exist: " .. resolved_path
+    end
+
+    -- Resolve script file
+    local script_file = resolved_path
+    if os.isdir(resolved_path) then
+        local script_name = options and options.script or "premake5.lua"
+        script_file = path.join(resolved_path, script_name)
+    end
+
+    if not os.isfile(script_file) then
+        return false, "Premake script not found at: " .. script_file
+    end
+
+    return true, script_file
 end
 
 local function fetch_url_source(name, source, options, target_dir)
     return false, "URL source type is not yet implemented"
 end
 
-local function fetch_sources(name, source, options, target_dir)
-    -- Check if the source is a git source
+local function fetch_sources(name, source, options, target_dir, caller_dir)
     local source_type = determine_source_type(source)
 
     local source_transformer = {
         ["git"] = fetch_git_source,
+        ["path"] = fetch_path_source,
         ["url"] = fetch_url_source
     }
 
@@ -216,7 +260,7 @@ local function fetch_sources(name, source, options, target_dir)
         return false, "Unsupported source type for fetch: " .. tostring(source_type)
     end
 
-    return fetch_function(name, source, options, target_dir)
+    return fetch_function(name, source, options, target_dir, caller_dir)
 end
 
 local function sandboxed_include(file, options, host_workspace)
@@ -286,8 +330,6 @@ local function sandboxed_include(file, options, host_workspace)
 end
 
 function _G.fetch(name, source, options)
-    local CACHE_DIR = path.join(_WORKING_DIR, ".premake", "fetch_cache")
-
     if name == nil or type(name) ~= "string" then
         error("fetch() name must be a string")
     end
@@ -306,19 +348,17 @@ function _G.fetch(name, source, options)
         error("fetch() can only be called from a workspace context")
     end
 
-    local cache_created, cache_create_err = os.mkdir(CACHE_DIR)
-    if not cache_created and cache_create_err then
-        error("Failed to create fetch cache directory: " .. cache_create_err)
-    end
-
+    local CACHE_DIR = path.join(_WORKING_DIR, ".premake", "fetch_cache")
     local target_dir = path.join(CACHE_DIR, name)
-    local fetched, fetch_err = fetch_sources(name, source, options, target_dir)
+    local caller_dir = options.caller_dir or _SCRIPT_DIR or _WORKING_DIR
+
+    local fetched, script_file_or_err = fetch_sources(name, source, options, target_dir, caller_dir)
     if not fetched then
-        error("Failed to fetch source: " .. name .. ": " .. fetch_err)
+        error("Failed to fetch source: " .. name .. ": " .. script_file_or_err)
     end
 
-    local dependency_file = path.join(target_dir, "premake5.lua")
-    if os.isfile(dependency_file) then
+    local dependency_file = script_file_or_err
+    if dependency_file and os.isfile(dependency_file) then
         sandboxed_include(dependency_file, options, p.api.scope.current)
     end
 end

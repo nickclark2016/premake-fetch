@@ -1,1 +1,4 @@
-tests/
+.premake/
+tests/bin/
+tests/bin-int/
+tests/build/

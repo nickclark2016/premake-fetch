@@ -19,8 +19,8 @@ Instead of requiring developers to manually vendor third-party libraries in-tree
 - [ ] **HTTP(S) Archives**
   - [ ] Downloading `.zip` archives over HTTP(S)
   - [ ] Extracting archive files into dependency cache
-- [ ] **Local File System**
-  - [ ] Local path references (`path`)
+- [x] **Local File System**
+  - [x] Local path references (`path`)
 - [x] **Premake Workspace Integration**
   - [x] Sandboxed inclusion of fetched `premake5.lua`
   - [x] Dynamic project lifting into host workspace
