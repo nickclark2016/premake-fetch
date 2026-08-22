@@ -9,6 +9,20 @@ local m = premake.modules.fetch
 m._VERSION = "0.1.0"
 local p = premake
 
+-- Global exports registry and source tracking
+m.registry = m.registry or {}
+m._sources = m._sources or {}
+
+function m.get(name)
+    if type(name) ~= "string" then return nil end
+    return m.registry[name]
+end
+
+function m.reset()
+    m.registry = {}
+    m._sources = {}
+end
+
 --
 -- Determine the type of source. If the source is not of a known type, then it will return nil.
 --
@@ -299,12 +313,96 @@ local function run_script_in_env(script_path, env)
     return result, nil
 end
 
+local function normalize_source(source, options, caller_dir)
+    local src_type = determine_source_type(source)
+    if src_type == "path" then
+        local raw_path = source.path or source["local"]
+        local resolved_path = raw_path
+        if type(resolved_path) == "string" and not path.isabsolute(resolved_path) then
+            local base_dir = caller_dir or _SCRIPT_DIR or _WORKING_DIR
+            resolved_path = path.getabsolute(path.join(base_dir, raw_path))
+        end
+        local script_name = options and options.script or "premake5.lua"
+        return {
+            type = "path",
+            resolved_path = resolved_path,
+            script = script_name
+        }
+    elseif src_type == "git" then
+        local git_info = source.git
+        if type(git_info) == "string" then
+            git_info = { url = git_info }
+        end
+        local url = git_info.url or ""
+        url = url:match("^%s*(.-)%s*$") or ""
+        if url:sub(-4) == ".git" then
+            url = url:sub(1, -5)
+        end
+        local script_name = options and options.script or "premake5.lua"
+        return {
+            type = "git",
+            url = url:lower(),
+            branch = git_info.branch,
+            tag = git_info.tag,
+            commit = git_info.commit,
+            script = script_name
+        }
+    elseif src_type == "url" then
+        return {
+            type = "url",
+            url = source.url
+        }
+    end
+    return { type = "unknown" }
+end
+
+local function sources_equal(s1, s2)
+    if not s1 or not s2 or s1.type ~= s2.type then
+        return false
+    end
+    if s1.type == "path" then
+        return s1.resolved_path == s2.resolved_path and s1.script == s2.script
+    elseif s1.type == "git" then
+        return s1.url == s2.url and
+               s1.branch == s2.branch and
+               s1.tag == s2.tag and
+               s1.commit == s2.commit and
+               s1.script == s2.script
+    elseif s1.type == "url" then
+        return s1.url == s2.url
+    end
+    return false
+end
+
+-- Finalize and merge exports after script execution
+local function finalize_exports(dep_name, exports, script_return_val)
+    local final_exports = exports or {}
+
+    if type(script_return_val) == "table" then
+        for k, v in pairs(script_return_val) do
+            final_exports[k] = v
+        end
+    end
+
+    -- Store in registry for cross-dependency lookup
+    m.registry[dep_name] = final_exports
+
+    return final_exports
+end
+
 local function create_sandbox_env(dep_name, dep_dir, script_file, options, host_workspace)
     local env = {}
     local exports = {}
 
+    local fetch_opts = {}
+    if type(options) == "table" then
+        for k, v in pairs(options) do
+            fetch_opts[k] = v
+        end
+    end
+
     env.exports = exports
-    env.fetch_options = options or {}
+    env.fetch_options = fetch_opts
     env._SCRIPT_DIR = dep_dir
     env._SCRIPT = script_file or path.join(dep_dir, "premake5.lua")
     env._G = env
@@ -355,11 +453,53 @@ local function create_sandbox_env(dep_name, dep_dir, script_file, options, host_
     return env, exports
 end
 
+local function apply_project_overrides(prj, options, dep_name, host_workspace)
+    -- 1. Tag project
+    local current_tags = prj.tags or {}
+    local tags_list = {}
+    for _, tag in ipairs(current_tags) do
+        table.insert(tags_list, tag)
+    end
+    if not table.contains(tags_list, "fetched") then
+        table.insert(tags_list, "fetched")
+    end
+    local dep_tag = "dependency:" .. dep_name
+    if not table.contains(tags_list, dep_tag) then
+        table.insert(tags_list, dep_tag)
+    end
+    prj.tags = tags_list
+
+    -- 2. Apply Solution Folder / Group
+    if options and options.group then
+        prj.group = options.group
+    end
+
+    -- 3. Apply Declarative Warnings
+    if options and options.warnings then
+        p.api.scope.current = prj
+        warnings(options.warnings)
+    end
+
+    -- 4. Execute Custom Config Callback
+    if options and type(options.config) == "function" then
+        p.api.scope.current = prj
+        options.config(prj)
+    end
+
+    -- Restore host workspace scope
+    p.api._setContainer(host_workspace.class, host_workspace.name)
+end
+
 local function sandboxed_include(name, script_file, dep_dir, options, host_workspace)
-    -- Determine what the existing workspaces are
+    -- Determine what the existing workspaces and projects are
     local existing_workspaces = {}
     for wks in p.global.eachWorkspace() do
         existing_workspaces[wks.name] = wks
+    end
+
+    local existing_projects = {}
+    for _, prj in ipairs(host_workspace.projects) do
+        existing_projects[prj.name] = prj
     end
 
     local env, exports = create_sandbox_env(name, dep_dir, script_file, options, host_workspace)
@@ -388,6 +528,12 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
         end
     end
 
+    local lifted_projects = {}
+    local workspace_only_fields = {
+        location = true, filename = true, startproject = true,
+        defaultplatform = true, configurations = true, platforms = true
+    }
+
     -- Step 1: Lift all projects from the new workspace into the host workspace
     for _, wks in pairs(new_workspaces) do
         verbosef("Lifting projects from workspace " .. wks.name .. " into workspace " .. host_workspace.name)
@@ -400,25 +546,40 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
             local projects = host_workspace.projects
             table.insert(projects, prj)
             projects[prj.name] = prj
+            table.insert(lifted_projects, prj)
 
-            -- Prepend the workspace blocks to the project's blocks so that they are evaluated first
+            -- Prepend the workspace blocks to the project's blocks, filtering workspace-only fields
             local translated_blocks = {}
             for _, block in ipairs(workspace_blocks) do
                 local new_block = {}
                 for k, v in pairs(block) do
-                    new_block[k] = v
+                    if not workspace_only_fields[k] then
+                        new_block[k] = v
+                    end
                 end
                 new_block._origin = prj
 
                 table.insert(translated_blocks, new_block)
             end
 
-            prj.blocks = table.join(translated_blocks, prj.blocks)            
+            prj.blocks = table.join(translated_blocks, prj.blocks)
             prj.workspace = host_workspace
         end
     end
 
-    -- Step 2: Remove the new workspace(s) from the global list of workspaces
+    -- Step 2: Also detect bare projects added directly to host_workspace
+    for _, prj in ipairs(host_workspace.projects) do
+        if existing_projects[prj.name] == nil and not table.contains(lifted_projects, prj) then
+            table.insert(lifted_projects, prj)
+        end
+    end
+
+    -- Step 3: Apply overrides (Approach 1) to all affected projects
+    for _, prj in ipairs(lifted_projects) do
+        apply_project_overrides(prj, options, name, host_workspace)
+    end
+
+    -- Step 4: Remove the new workspace(s) from the global list of workspaces
     local root = p.api.rootContainer()
     local global_workspaces = root.workspaces
 
@@ -431,14 +592,12 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
         global_workspaces[wks.name] = nil
     end
 
-    -- Step 3: Reactivate the original container
+    -- Step 5: Reactivate the original container
     p.api._setContainer(host_workspace.class, host_workspace.name)
 
-    if next(exports) ~= nil then
-        return exports
-    else
-        return result or exports
-    end
+    local script_exports = env.exports or exports
+    local final_exports = finalize_exports(name, script_exports, result)
+    return final_exports
 end
 
 function m._execute_fetch(name, source, options, caller_dir)
@@ -446,6 +605,16 @@ function m._execute_fetch(name, source, options, caller_dir)
     local CACHE_DIR = path.join(_WORKING_DIR, ".premake", "fetch_cache")
     local target_dir = path.join(CACHE_DIR, name)
     local effective_caller_dir = options.caller_dir or caller_dir or _WORKING_DIR
+
+    local norm_source = normalize_source(source, options, effective_caller_dir)
+    if m._sources[name] ~= nil then
+        if sources_equal(m._sources[name], norm_source) then
+            p.warnOnce("fetch-duplicate-" .. name, "Dependency '%s' has already been fetched; reusing cached exports", name)
+            return m.registry[name]
+        else
+            error(string.format("Dependency '%s' has already been fetched from a different source", name), 2)
+        end
+    end
 
     local fetched, script_file_or_err = fetch_sources(name, source, options, target_dir, effective_caller_dir)
     if not fetched then
@@ -455,11 +624,13 @@ function m._execute_fetch(name, source, options, caller_dir)
     local dependency_file = script_file_or_err
     if dependency_file and os.isfile(dependency_file) then
         local dep_dir = path.getdirectory(dependency_file)
-        return sandboxed_include(name, dependency_file, dep_dir, options, p.api.scope.current)
+        local exports = sandboxed_include(name, dependency_file, dep_dir, options, p.api.scope.current)
+        m._sources[name] = norm_source
+        return exports
     end
 end
 
-function _G.fetch(name_or_args, source, options)
+local function fetch_fn(name_or_args, source, options)
     local caller_dir = _SCRIPT_DIR
 
     local in_workspace = p.api.scope.current and p.api.scope.current.class == p.workspace
@@ -509,5 +680,14 @@ function _G.fetch(name_or_args, source, options)
 
     return m._execute_fetch(dep_name, dep_source, dep_options, caller_dir)
 end
+
+_G.fetch = setmetatable({
+    get = m.get,
+    registry = m.registry
+}, {
+    __call = function(self, ...)
+        return fetch_fn(...)
+    end
+})
 
 return m

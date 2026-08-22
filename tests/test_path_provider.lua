@@ -2,6 +2,7 @@ local suite = test.declare("fetch_path_provider")
 local p = premake
 
 function suite.setup()
+    p.modules.fetch.reset()
     io._includedFiles = {}
     workspace "MyWorkspace"
         configurations { "Debug", "Release" }
