@@ -1,6 +1,6 @@
 # premake-fetch
 
-`premake-fetch` is a module for [Premake](https://premake.github.io/) that enables build scripts to dynamically declare and fetch external dependencies during the project generation phase. 
+`premake-fetch` is a module for [Premake](https://premake.github.io/) that enables build scripts to dynamically declare and fetch external dependencies during the project generation phase.
 
 Instead of requiring developers to manually vendor third-party libraries in-tree or manage complex Git submodules, `premake-fetch` automatically retrieves external sources and incorporates their Premake project definitions directly into your workspace.
 
@@ -16,15 +16,32 @@ Instead of requiring developers to manually vendor third-party libraries in-tree
   - [x] Branch tracking (`branch`)
   - [x] Tag tracking (`tag`)
   - [x] Commit SHA pinning (`commit`)
+- [x] **Local File System**
+  - [x] Local directory path references (`path` / `local`)
+  - [x] Direct Lua script file targeting
+  - [x] Custom script selection (`script = "custom.lua"`)
 - [ ] **HTTP(S) Archives**
   - [ ] Downloading `.zip` archives over HTTP(S)
   - [ ] Extracting archive files into dependency cache
-- [x] **Local File System**
-  - [x] Local path references (`path`)
 - [x] **Premake Workspace Integration**
   - [x] Sandboxed inclusion of fetched `premake5.lua`
-  - [x] Dynamic project lifting into host workspace
+  - [x] Global namespace isolation (traps accidental global variable leaks)
+  - [x] Dynamic project lifting into host workspace (with workspace-property filtering)
   - [x] Dependency caching (`.premake/fetch_cache/`)
+  - [x] Deduplication of identical dependencies across projects
+- [x] **Exports & Registry System**
+  - [x] Dependency `exports` table and script return values
+  - [x] Global registry lookup via `fetch.get(name)` / `premake.modules.fetch.get(name)`
+  - [x] Cross-dependency export consumption
+  - [x] Host option pass-through (`fetch_options`)
+- [x] **Configuration Overrides**
+  - [x] Solution folder / group assignment (`group`)
+  - [x] Declarative compiler warning overrides (`warnings`)
+  - [x] Custom project configuration callbacks (`config = function(prj) ... end`)
+  - [x] Automatic project tagging (`fetched`, `dependency:<name>`)
+- [x] **Test & Validation Suite**
+  - [x] Unit test suite (`premake5 test`)
+  - [x] End-to-end build & execution validation (`premake5 validate-build`)
 
 ---
 
@@ -33,7 +50,9 @@ Instead of requiring developers to manually vendor third-party libraries in-tree
 * **Automated Dependency Management**: Declare external dependencies directly within Premake build scripts.
 * **No In-Tree Vendoring**: Keep repository sizes lean without committing third-party source trees into your main project repository.
 * **Submodule Alternative**: Avoid git submodule friction, detached HEAD states, and recursive sync headaches across different developer environments.
-* **Seamless Workspace Integration**: Fetched dependencies containing a `premake5.lua` build script have their project definitions automatically lifted into the active workspace.
+* **Seamless Workspace Integration**: Fetched dependencies containing a `premake5.lua` script have their project definitions automatically lifted into the active host workspace.
+* **Sandboxed & Safe**: Dependencies execute within an isolated environment, preventing accidental global variable pollution while preserving options and API registrations.
+* **Declarative Customization**: Easily organize dependencies into IDE solution folders, disable vendor warnings, or inject build settings without modifying upstream scripts.
 
 ---
 
@@ -42,8 +61,8 @@ Instead of requiring developers to manually vendor third-party libraries in-tree
 `premake-fetch` targets clean, lightweight support for the primary methods developers use to distribute C/C++ source dependencies:
 
 * **Git Repositories**: Fetch repositories via HTTP(S) or SSH, with support for tracking specific branches, release tags, or exact commit hashes.
-* **HTTP(S) Archives**: Download and extract archived source distributions (`.zip`, etc.) over secure HTTPS connections.
-* **Local File System**: Reference local paths or sibling directories for local development and offline workflows.
+* **Local File System**: Reference local paths, sibling directories, or specific `.lua` scripts for rapid local development and offline workflows.
+* **HTTP(S) Archives** *(Planned)*: Download and extract archived source distributions (`.zip`, etc.) over secure HTTPS connections.
 
 ---
 
@@ -51,24 +70,28 @@ Instead of requiring developers to manually vendor third-party libraries in-tree
 
 To maintain a clean scope and lightweight core, `premake-fetch` intentionally excludes:
 
-* **Non-Premake Build Systems**: `premake-fetch` will not attempt to wrap, convert, or build external projects using CMake, Meson, MSBuild, Autotools, or arbitrary custom build systems. External dependencies must provide a `premake5.lua` script to be integrated automatically into the workspace.
-* **Universal Package Management**: It is not a replacement for full-fledged system package managers (such as `vcpkg`, `conan`, `apt`, or `vcpkg`). It does not intend to support every possible artifact host, binary registry, or proprietary source distribution protocol.
+* **Non-Premake Build Systems**: `premake-fetch` will not attempt to wrap, convert, or build external projects using CMake, Meson, MSBuild, Autotools, or arbitrary custom build systems. External dependencies must provide a Premake script (`premake5.lua` or custom) to be integrated automatically into the workspace.
+* **Universal Package Management**: It is not a replacement for full-fledged system package managers (such as `vcpkg`, `conan`, `apt`, or `brew`). It does not intend to support every possible artifact host, binary registry, or proprietary source distribution protocol.
 
 ---
 
-## Usage
+## Installation & Setup
 
-### Loading the Module
-
-To use `premake-fetch`, include `fetch.lua` prior to defining your workspace:
+Include or require the module in your root `premake5.lua`:
 
 ```lua
+-- When vendored or included directly:
 include "path/to/premake-fetch/fetch"
+
+-- Or when installed as a Premake module:
+require "fetch"
 ```
 
-### Basic Example
+---
 
-Call `fetch()` inside a `workspace` scope:
+## Quickstart Example
+
+Call `fetch()` inside a `workspace` scope to pull in dependencies and consume their exported metadata and lifted project targets:
 
 ```lua
 include "path/to/premake-fetch/fetch"
@@ -77,90 +100,237 @@ workspace "MyApplication"
     configurations { "Debug", "Release" }
     architecture "x86_64"
 
-    -- Fetch a dependency from a Git repository
-    fetch("my-project", {
+    -- Fetch a dependency from Git with options
+    local fmt = fetch("fmt", {
+            git = {
+                url = "https://github.com/fmtlib/fmt.git",
+                tag = "10.2.1"
+            }
+        }, {
+            group = "Vendor",     -- Place in IDE folder "Vendor"
+            warnings = "Off"      -- Suppress warnings in vendor code
+        })
+
+    project "MyApp"
+        kind "ConsoleApp"
+        language "C++"
+        cppdialect "C++20"
+        files { "src/**.cpp" }
+        
+        -- Use exported include directory and link against the lifted project
+        includedirs { fmt.include_dir }
+        links { "fmt" }
+```
+
+---
+
+## API & Usage Syntax
+
+`premake-fetch` supports two flexible calling conventions:
+
+### 1. Multi-Argument Syntax (`name`, `source`, `[options]`)
+
+```lua
+local dep = fetch("my-lib", {
+        git = { url = "https://github.com/example/my-lib.git", branch = "main" }
+    }, {
+        group = "Vendor",
+        warnings = "Off"
+    })
+```
+
+### 2. Single-Table Configuration Syntax
+
+```lua
+local dep = fetch({
+        name = "my-lib",
+        git = {
+            url = "https://github.com/example/my-lib.git",
+            branch = "main"
+        },
+        group = "Vendor",
+        warnings = "Off"
+    })
+```
+
+---
+
+## Dependency Sources
+
+### 1. Git Repositories
+
+Fetch from a remote Git repository by branch, tag, or specific commit:
+
+```lua
+-- Track a specific branch
+fetch("lib_branch", {
         git = {
             url = "https://github.com/example/my-project.git",
             branch = "main"
         }
     })
 
-    project "MyApp"
-        kind "ConsoleApp"
-        language "C++"
-        files { "src/**.cpp" }
-        uses { "my-project" } -- Consume the my-project target
+-- Pin to a release tag
+fetch("lib_tag", {
+        git = {
+            url = "https://github.com/example/my-project.git",
+            tag = "v1.2.0"
+        }
+    })
+
+-- Pin to an exact commit SHA
+fetch("lib_commit", {
+        git = {
+            url = "https://github.com/example/my-project.git",
+            commit = "a1b2c3d4e5f678901234567890abcdef12345678"
+        }
+    })
 ```
 
----
+### 2. Local File System
 
-## Dependency Source Examples
-
-### 1. Git Repository
-
-Fetch from a remote Git repository by branch, tag, or commit:
+Reference a local dependency on disk (ideal for monorepos, sibling directories, or offline development):
 
 ```lua
--- Track a specific branch
-fetch({
-    name = "my-project",
-    git = {
-        url = "https://github.com/example/my-project.git",
-        branch = "main"
-    }
-})
-
--- Track a specific tag
-fetch({
-    name = "my-project",
-    git = {
-        url = "https://github.com/example/my-project.git",
-        tag = "v1.0.0"
-    }
-})
-
--- Track a specific commit
-fetch({
-    name = "my-project",
-    git = {
-        url = "https://github.com/example/my-project.git",
-        commit = "<commit_sha>"
-    }
-})
-```
-
-### 2. HTTP(S) Archive File
-
-Fetch and extract an archive (`.zip`) directly from a URL:
-
-```lua
-fetch({
-    name = "my-project",
-    url = {
-        location = "https://my-project.com/my-project.zip"
-    }
-})
-```
-
-### 3. Local File System
-
-Reference a local dependency directory on disk (useful during active multi-repository development):
-
-```lua
+-- Directory containing premake5.lua (relative to calling script)
 fetch("my_local_lib", {
-    path = "../my_local_lib"
-})
+        path = "../my_local_lib"
+    })
+
+-- Using 'local' key alias
+fetch("my_local_lib", {
+        ["local"] = "../my_local_lib"
+    })
+
+-- Targeting a custom Premake script inside the directory
+fetch("custom_script_lib", {
+        path = "../my_local_lib"
+    }, {
+        script = "custom_build.lua"
+    })
+
+-- Directly referencing a standalone script file
+fetch("direct_file_lib", {
+        path = "../scripts/standalone_project.lua"
+    })
+```
+
+### 3. HTTP(S) Archives *(Planned)*
+
+```lua
+fetch("my-project", {
+        url = "https://example.com/releases/my-project-1.0.0.zip"
+    })
 ```
 
 ---
 
-## How It Works
+## Configuration Overrides
 
-1. **Cache Directory**: Dependencies are fetched into a `.premake/fetch_cache/<name>` directory located in your working directory.
-2. **Syncing & Verification**:
-   * For Git sources, `premake-fetch` checks the existing local repo SHA/ref against the declared target and performs clones, fetches, or checkouts as necessary.
-3. **Workspace Project Lifting**:
-   * If the fetched directory contains a `premake5.lua` script, `premake-fetch` executes it in a sandboxed context and automatically lifts its generated projects into the host `workspace`, ensuring build configuration settings and target rules flow through seamlessly.
+`premake-fetch` gives the host workspace full control over how fetched projects are configured and organized:
+
+| Option | Type | Description |
+| :--- | :--- | :--- |
+| `group` | `string` | Sets the IDE solution folder/group for the dependency's projects (e.g. `"Vendor"` or `"ThirdParty/Graphics"`). |
+| `warnings` | `string` | Sets compiler warning level for the fetched projects (e.g. `"Off"`, `"Extra"`, `"Default"`). |
+| `script` | `string` | Specifies an alternate build script filename (defaults to `"premake5.lua"`). |
+| `config` | `function(prj)` | Custom callback executed with the project active in scope, allowing arbitrary Premake API calls. |
+
+### Example: Using Overrides and Config Callbacks
+
+```lua
+fetch("vendor_lib", {
+        path = "./vendor/vendor_lib"
+    }, {
+        group = "ThirdParty/Libs",
+        warnings = "Off",
+        config = function(prj)
+            defines { "VENDOR_CUSTOM_FLAG=1", "DISABLE_UNNEEDED_FEATURE" }
+            includedirs { "custom/extra/includes" }
+        end
+    })
+```
+
+### Project Tagging & Filtering
+
+Every project lifted by `premake-fetch` is automatically assigned the following tags in `prj.tags`:
+* `"fetched"`
+* `"dependency:<name>"` (e.g. `"dependency:fmt"`)
+
+You can apply Premake filters targeting all fetched dependencies or specific ones:
+
+```lua
+filter { "tags:fetched" }
+    fatalwarnings "All"
+filter {}
+```
+
+---
+
+## Exports & Registry System
+
+Dependencies can share include paths, compiler flags, and metadata with the host script or other dependencies.
+
+### In the Dependency (`premake5.lua`):
+
+A fetched script can populate the sandboxed `exports` table or return a table:
+
+```lua
+-- Method A: Assigning to exports
+exports.include_dir = path.join(_SCRIPT_DIR, "include")
+exports.version = "2.4.0"
+
+-- Method B: Returning a table
+return {
+    include_dir = path.join(_SCRIPT_DIR, "include"),
+    version = "2.4.0"
+}
+```
+
+### In the Host Script / Consumers:
+
+```lua
+-- 1. Direct return from fetch()
+local my_dep = fetch("my_dep", {
+        path = "./vendor/my_dep"
+    })
+print("Fetched version: " .. my_dep.version)
+
+project "MyApp"
+    includedirs { my_dep.include_dir }
+
+-- 2. Global registry lookup (available across any script)
+local dep_exports = fetch.get("my_dep")
+-- (or via premake.modules.fetch.get("my_dep"))
+```
+
+### Sandboxing & Option Pass-Through
+
+* **Global Isolation**: Accidental global variable assignments within fetched scripts are trapped in the sandbox and will not leak into the host environment.
+* **Option Access**: Custom options passed to `fetch(..., { my_flag = true })` are accessible inside the dependency script via the global table `fetch_options`.
+* **API Registration**: Premake registrations such as `newoption` or custom actions defined in dependencies safely propagate to Premake's global registry.
+
+---
+
+## Running Tests
+
+`premake-fetch` includes comprehensive unit tests and end-to-end compiler/linker validation suites.
+
+### 1. Unit Tests
+
+Run the full suite of unit tests verifying API signatures, sandboxing, overrides, and path providers:
+
+```bash
+premake5 test
+```
+
+### 2. End-to-End Build Validation
+
+Generate project files, compile test fixtures with MSBuild, and execute the resulting C and C++ test binaries:
+
+```bash
+premake5 validate-build
+```
 
 ---
 
@@ -171,3 +341,4 @@ As this project is a proof of concept targeting integration into [premake-core](
 ## License
 
 This project is licensed under the BSD 3-Clause License. See [LICENSE.txt](LICENSE.txt) for details.
+
