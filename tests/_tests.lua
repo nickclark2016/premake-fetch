@@ -4,5 +4,6 @@ return {
     "test_path_provider.lua",
     "test_api_signatures.lua",
     "test_sandbox.lua",
-    "test_overrides.lua"
+    "test_overrides.lua",
+    "test_field_stripping.lua"
 }

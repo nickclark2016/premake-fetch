@@ -12,6 +12,7 @@ local p = premake
 -- Global exports registry and source tracking
 m.registry = m.registry or {}
 m._sources = m._sources or {}
+m._field_classification_cache = m._field_classification_cache or {}
 
 function m.get(name)
     if type(name) ~= "string" then return nil end
@@ -21,6 +22,72 @@ end
 function m.reset()
     m.registry = {}
     m._sources = {}
+    m._field_classification_cache = {}
+end
+
+-- Procedural field classifier using Premake reflection
+function m.classify_field(field_name)
+    if m._field_classification_cache[field_name] ~= nil then
+        return m._field_classification_cache[field_name]
+    end
+
+    local f = p.field.get(field_name)
+    if not f then
+        -- Block metadata fields used internally by Premake
+        local is_block_metadata = (field_name:sub(1, 1) == "_")
+        local info = {
+            is_registered = false,
+            is_block_metadata = is_block_metadata,
+            can_inherit_from_workspace = is_block_metadata,
+            is_workspace_only = false,
+            is_path_field = false,
+        }
+        m._field_classification_cache[field_name] = info
+        return info
+    end
+
+    local scopes = f.scopes or { f.scope }
+    local can_project = p.container.classCanContain(p.project, scopes)
+    local is_config = table.contains(scopes, "config")
+    local is_workspace_only = not can_project
+
+    -- A workspace block property is inherited by member projects if it is a configuration/build setting
+    local can_inherit = can_project and is_config
+
+    local info = {
+        is_registered = true,
+        field = f,
+        is_workspace_only = is_workspace_only,
+        is_config = is_config,
+        can_inherit_from_workspace = can_inherit,
+        is_path_field = (f.paths == true),
+    }
+
+    m._field_classification_cache[field_name] = info
+    return info
+end
+
+local classify_field = m.classify_field
+
+-- Procedural block sanitizer for inherited workspace blocks
+local function sanitize_inherited_workspace_block(block, prj)
+    local clean_block = {}
+
+    for k, v in pairs(block) do
+        local info = classify_field(k)
+
+        if info.can_inherit_from_workspace then
+            if type(v) == "table" then
+                clean_block[k] = table.deepcopy(v)
+            else
+                clean_block[k] = v
+            end
+        end
+    end
+
+    clean_block._origin = prj
+    clean_block._inherited_from_wks = true
+    return clean_block
 end
 
 --
@@ -529,10 +596,6 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
     end
 
     local lifted_projects = {}
-    local workspace_only_fields = {
-        location = true, filename = true, startproject = true,
-        defaultplatform = true, configurations = true, platforms = true
-    }
 
     -- Step 1: Lift all projects from the new workspace into the host workspace
     for _, wks in pairs(new_workspaces) do
@@ -548,20 +611,13 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
             projects[prj.name] = prj
             table.insert(lifted_projects, prj)
 
-            -- Prepend the workspace blocks to the project's blocks, filtering workspace-only fields
             local translated_blocks = {}
             for _, block in ipairs(workspace_blocks) do
-                local new_block = {}
-                for k, v in pairs(block) do
-                    if not workspace_only_fields[k] then
-                        new_block[k] = v
-                    end
-                end
-                new_block._origin = prj
-
-                table.insert(translated_blocks, new_block)
+                local clean_block = sanitize_inherited_workspace_block(block, prj)
+                table.insert(translated_blocks, clean_block)
             end
 
+            -- Inherited workspace blocks precede project blocks so project settings take precedence
             prj.blocks = table.join(translated_blocks, prj.blocks)
             prj.workspace = host_workspace
         end
