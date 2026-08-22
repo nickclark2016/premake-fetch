@@ -329,30 +329,13 @@ local function sandboxed_include(file, options, host_workspace)
     p.api._setContainer(host_workspace.class, host_workspace.name)
 end
 
-function _G.fetch(name, source, options)
-    if name == nil or type(name) ~= "string" then
-        error("fetch() name must be a string")
-    end
-    
-    if options ~= nil and type(options) ~= "table" then
-        error("fetch() options must be a table")
-    end
+function m._execute_fetch(name, source, options, caller_dir)
     options = options or {}
-
-    if source == nil or type(source) ~= "table" then
-        error("fetch() source must be a table")
-    end
-
-    local in_workspace = p.api.scope.current and p.api.scope.current.class == p.workspace
-    if not in_workspace then
-        error("fetch() can only be called from a workspace context")
-    end
-
     local CACHE_DIR = path.join(_WORKING_DIR, ".premake", "fetch_cache")
     local target_dir = path.join(CACHE_DIR, name)
-    local caller_dir = options.caller_dir or _SCRIPT_DIR or _WORKING_DIR
+    local effective_caller_dir = options.caller_dir or caller_dir or _WORKING_DIR
 
-    local fetched, script_file_or_err = fetch_sources(name, source, options, target_dir, caller_dir)
+    local fetched, script_file_or_err = fetch_sources(name, source, options, target_dir, effective_caller_dir)
     if not fetched then
         error("Failed to fetch source: " .. name .. ": " .. script_file_or_err)
     end
@@ -361,6 +344,57 @@ function _G.fetch(name, source, options)
     if dependency_file and os.isfile(dependency_file) then
         sandboxed_include(dependency_file, options, p.api.scope.current)
     end
+end
+
+function _G.fetch(name_or_args, source, options)
+    local caller_dir = _SCRIPT_DIR
+
+    local in_workspace = p.api.scope.current and p.api.scope.current.class == p.workspace
+    if not in_workspace then
+        error("fetch() can only be called from a workspace context", 2)
+    end
+
+    local dep_name
+    local dep_source
+    local dep_options
+
+    if type(name_or_args) == "table" then
+        local args = name_or_args
+        dep_name = args.name
+        if type(dep_name) ~= "string" or dep_name:match("^%s*$") then
+            error("fetch({ ... }) requires a valid 'name' string field", 2)
+        end
+
+        dep_source = {}
+        dep_options = {}
+
+        for k, v in pairs(args) do
+            if k == "git" or k == "path" or k == "local" or k == "url" then
+                dep_source[k] = v
+            elseif k ~= "name" then
+                dep_options[k] = v
+            end
+        end
+    elseif type(name_or_args) == "string" then
+        dep_name = name_or_args
+        if dep_name:match("^%s*$") then
+            error("fetch() name cannot be empty", 2)
+        end
+
+        if type(source) ~= "table" then
+            error("fetch('" .. dep_name .. "') requires a source table as second argument", 2)
+        end
+
+        dep_source = source
+        dep_options = options or {}
+        if type(dep_options) ~= "table" then
+            error("fetch('" .. dep_name .. "') options must be a table if provided", 2)
+        end
+    else
+        error("fetch() first argument must be a string (dependency name) or a configuration table", 2)
+    end
+
+    return m._execute_fetch(dep_name, dep_source, dep_options, caller_dir)
 end
 
 return m
