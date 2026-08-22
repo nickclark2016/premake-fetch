@@ -263,14 +263,120 @@ local function fetch_sources(name, source, options, target_dir, caller_dir)
     return fetch_function(name, source, options, target_dir, caller_dir)
 end
 
-local function sandboxed_include(file, options, host_workspace)
+local function run_script_in_env(script_path, env)
+    if not os.isfile(script_path) then
+        return nil, "File not found: " .. script_path
+    end
+
+    local chunk, err
+    if _VERSION == "Lua 5.1" or setfenv then
+        chunk, err = loadfile(script_path)
+        if not chunk then return nil, err end
+        setfenv(chunk, env)
+    else
+        -- Lua 5.2+ / 5.3+
+        chunk, err = loadfile(script_path, "bt", env)
+        if not chunk then return nil, err end
+    end
+
+    local returns = { pcall(chunk) }
+    local success = table.remove(returns, 1)
+    if not success then
+        return nil, returns[1]
+    end
+
+    -- Workaround for Premake's chunk_wrapper stack behavior when env is passed:
+    -- In some Premake builds, chunk_wrapper leaves the compiled function on the stack.
+    local result
+    if #returns > 1 and type(returns[1]) == "function" then
+        result = returns[2]
+    elseif #returns == 1 and type(returns[1]) == "function" and (returns[1] == chunk or (debug and debug.getinfo and debug.getinfo(returns[1], "S") and debug.getinfo(returns[1], "S").source:find(path.getname(script_path), 1, true))) then
+        result = nil
+    else
+        result = returns[1]
+    end
+
+    return result, nil
+end
+
+local function create_sandbox_env(dep_name, dep_dir, script_file, options, host_workspace)
+    local env = {}
+    local exports = {}
+
+    env.exports = exports
+    env.fetch_options = options or {}
+    env._SCRIPT_DIR = dep_dir
+    env._SCRIPT = script_file or path.join(dep_dir, "premake5.lua")
+    env._G = env
+
+    -- Sandboxed include wrapper
+    env.include = function(file)
+        local target = file
+        if not path.isabsolute(target) then
+            target = path.join(env._SCRIPT_DIR, file)
+        end
+
+        if os.isdir(target) then
+            target = path.join(target, "premake5.lua")
+        elseif path.getextension(target) == "" then
+            target = target .. ".lua"
+        end
+
+        local prev_dir = env._SCRIPT_DIR
+        local prev_script = env._SCRIPT
+        local prev_global_dir = _G._SCRIPT_DIR
+        local prev_global_script = _G._SCRIPT
+
+        env._SCRIPT = target
+        env._SCRIPT_DIR = path.getdirectory(target)
+        _G._SCRIPT = target
+        _G._SCRIPT_DIR = path.getdirectory(target)
+
+        local result, err = run_script_in_env(target, env)
+
+        env._SCRIPT_DIR = prev_dir
+        env._SCRIPT = prev_script
+        _G._SCRIPT_DIR = prev_global_dir
+        _G._SCRIPT = prev_global_script
+
+        if err then
+            error("Error including '" .. file .. "' in sandbox: " .. tostring(err), 2)
+        end
+        return result
+    end
+
+    setmetatable(env, {
+        __index = _G,
+        __newindex = function(t, k, v)
+            rawset(t, k, v)
+        end
+    })
+
+    return env, exports
+end
+
+local function sandboxed_include(name, script_file, dep_dir, options, host_workspace)
     -- Determine what the existing workspaces are
     local existing_workspaces = {}
     for wks in p.global.eachWorkspace() do
         existing_workspaces[wks.name] = wks
     end
 
-    include(file)
+    local env, exports = create_sandbox_env(name, dep_dir, script_file, options, host_workspace)
+
+    local prev_global_dir = _G._SCRIPT_DIR
+    local prev_global_script = _G._SCRIPT
+    _G._SCRIPT = script_file
+    _G._SCRIPT_DIR = dep_dir
+
+    local result, err = run_script_in_env(script_file, env)
+
+    _G._SCRIPT_DIR = prev_global_dir
+    _G._SCRIPT = prev_global_script
+
+    if err then
+        error("Error executing dependency script '" .. script_file .. "': " .. tostring(err), 2)
+    end
 
     -- If the current workspace is now different than host_workspace, then we know it was created by the included file.
     -- The projects in these workspaces need to be moved to the host_workspace, and the workspace itself can be removed.
@@ -327,6 +433,12 @@ local function sandboxed_include(file, options, host_workspace)
 
     -- Step 3: Reactivate the original container
     p.api._setContainer(host_workspace.class, host_workspace.name)
+
+    if next(exports) ~= nil then
+        return exports
+    else
+        return result or exports
+    end
 end
 
 function m._execute_fetch(name, source, options, caller_dir)
@@ -342,7 +454,8 @@ function m._execute_fetch(name, source, options, caller_dir)
 
     local dependency_file = script_file_or_err
     if dependency_file and os.isfile(dependency_file) then
-        sandboxed_include(dependency_file, options, p.api.scope.current)
+        local dep_dir = path.getdirectory(dependency_file)
+        return sandboxed_include(name, dependency_file, dep_dir, options, p.api.scope.current)
     end
 end
 
