@@ -12,13 +12,13 @@ end
 function suite.fetchesDirectoryWithPremake5()
     fetch("mock_lib", { path = "./fixtures/mock_lib" })
     local wks = p.global.getWorkspace("MyWorkspace")
-    test.isnotnil(test.getproject(wks, "MockLib"))
+    test.isnotnil(test.getproject(wks, "mock_lib"))
 end
 
 function suite.fetchesWithLocalAlias()
     fetch("mock_lib_local", { ["local"] = "./fixtures/mock_lib" })
     local wks = p.global.getWorkspace("MyWorkspace")
-    test.isnotnil(test.getproject(wks, "MockLib"))
+    test.isnotnil(test.getproject(wks, "mock_lib"))
 end
 
 function suite.fetchesWithCustomScript()
@@ -43,7 +43,7 @@ function suite.fetchesAbsolutePath()
     local abs_mock_path = path.getabsolute(path.join(_TESTS_DIR, "fixtures/mock_lib"))
     fetch("abs_mock_lib", { path = abs_mock_path })
     local wks = p.global.getWorkspace("MyWorkspace")
-    test.isnotnil(test.getproject(wks, "MockLib"))
+    test.isnotnil(test.getproject(wks, "mock_lib"))
 end
 
 function suite.failsOutsideWorkspace()

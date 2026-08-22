@@ -12,7 +12,7 @@ end
 function suite.singleTablePathSource()
     fetch({ name = "mock_lib", path = "./fixtures/mock_lib" })
     local wks = p.global.getWorkspace("MyWorkspace")
-    test.isnotnil(test.getproject(wks, "MockLib"))
+    test.isnotnil(test.getproject(wks, "mock_lib"))
 end
 
 function suite.singleTableLocalAliasAndOptions()
@@ -24,7 +24,7 @@ end
 function suite.multiArgTwoParams()
     fetch("mock_lib_multi", { path = "./fixtures/mock_lib" })
     local wks = p.global.getWorkspace("MyWorkspace")
-    test.isnotnil(test.getproject(wks, "MockLib"))
+    test.isnotnil(test.getproject(wks, "mock_lib"))
 end
 
 function suite.multiArgWithOptions()

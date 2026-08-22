@@ -2,3 +2,4 @@
 tests/bin/
 tests/bin-int/
 tests/build/
+tests/obj/
