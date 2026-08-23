@@ -1,0 +1,281 @@
+local suite = test.declare("fetch_git_sync")
+local p = premake
+local m = premake.modules.fetch
+
+local TEST_DIR = path.join(_WORKING_DIR, ".premake", "test_git_sync_scratch")
+local CACHE_DIR = path.join(_WORKING_DIR, ".premake", "fetch_cache")
+
+local real_io_open = io.open
+
+local function write_file(filepath, content)
+    local dir = path.getdirectory(filepath)
+    os.mkdir(dir)
+    local f = real_io_open(filepath, "w+b")
+    if f then
+        f:write(content)
+        f:close()
+        return true
+    end
+    return false
+end
+
+local function make_git_repo(repo_dir, branch_name)
+    m.safe_rmdir(repo_dir)
+    os.mkdir(repo_dir)
+    m.git_exec({"init", "-b", branch_name or "main"}, repo_dir)
+    m.git_exec({"config", "user.name", "Test Runner"}, repo_dir)
+    m.git_exec({"config", "user.email", "test@example.com"}, repo_dir)
+    write_file(path.join(repo_dir, "premake5.lua"), 'project "GitDep"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, repo_dir)
+    m.git_exec({"commit", "-m", "Initial commit"}, repo_dir)
+    local _, sha = m.git_exec({"rev-parse", "HEAD"}, repo_dir)
+    return sha:match("^%s*(.-)%s*$")
+end
+
+function suite.setup()
+    m.reset()
+    io._includedFiles = {}
+    m.safe_rmdir(TEST_DIR)
+    os.mkdir(TEST_DIR)
+    m.safe_rmdir(CACHE_DIR)
+    os.mkdir(CACHE_DIR)
+
+    workspace "MyWorkspace"
+        configurations { "Debug", "Release" }
+        location "build"
+end
+
+function suite.teardown()
+    m.reset()
+    m.safe_rmdir(TEST_DIR)
+    m.safe_rmdir(CACHE_DIR)
+end
+
+function suite.freshCloneBranch()
+    local origin_dir = path.join(TEST_DIR, "origin_branch")
+    local init_sha = make_git_repo(origin_dir, "main")
+
+    fetch("git_branch_dep", { git = { url = origin_dir, branch = "main" } })
+
+    local wks = p.global.getWorkspace("MyWorkspace")
+    test.isnotnil(test.getproject(wks, "GitDep"))
+
+    local clone_dir = path.join(CACHE_DIR, "git_branch_dep")
+    local cur_ok, cur_sha = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.istrue(cur_ok)
+    test.isequal(init_sha, cur_sha)
+
+    local br_ok, cur_br = m.git_exec({"rev-parse", "--abbrev-ref", "HEAD"}, clone_dir)
+    test.istrue(br_ok)
+    test.isequal("main", cur_br)
+end
+
+function suite.branchFastForwardOnUpstreamUpdate()
+    local origin_dir = path.join(TEST_DIR, "origin_ff")
+    local sha1 = make_git_repo(origin_dir, "main")
+
+    -- 1. Initial fetch
+    fetch("git_ff_dep", { git = { url = origin_dir, branch = "main" } })
+
+    local clone_dir = path.join(CACHE_DIR, "git_ff_dep")
+    local _, cur_sha1 = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(sha1, cur_sha1)
+
+    -- 2. Add second commit to origin
+    write_file(path.join(origin_dir, "premake5.lua"), 'project "GitDepV2"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Second commit"}, origin_dir)
+    local _, sha2 = m.git_exec({"rev-parse", "HEAD"}, origin_dir)
+    test.istrue(sha1 ~= sha2)
+
+    -- 3. Reset in-memory fetch registry and fetch again into a new workspace
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspace2"
+        configurations { "Debug", "Release" }
+
+    fetch("git_ff_dep", { git = { url = origin_dir, branch = "main" } })
+
+    local wks2 = p.global.getWorkspace("MyWorkspace2")
+    test.isnotnil(test.getproject(wks2, "GitDepV2"))
+
+    local _, cur_sha2 = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(sha2, cur_sha2)
+
+    local _, cur_br = m.git_exec({"rev-parse", "--abbrev-ref", "HEAD"}, clone_dir)
+    test.isequal("main", cur_br)
+end
+
+function suite.branchOfflineFallbackWithCachedRepo()
+    local origin_dir = path.join(TEST_DIR, "origin_offline")
+    local init_sha = make_git_repo(origin_dir, "main")
+
+    -- 1. Initial fetch
+    fetch("git_offline_dep", { git = { url = origin_dir, branch = "main" } })
+
+    -- 2. Remove origin directory to simulate offline / network unreachable
+    m.safe_rmdir(origin_dir)
+
+    -- 3. Reset in-memory fetch registry and fetch again
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspaceOffline"
+        configurations { "Debug", "Release" }
+
+    local warned = false
+    local old_warnOnce = p.warnOnce
+    p.warnOnce = function(key, msg, ...)
+        if key:find("fetch-offline", 1, true) then
+            warned = true
+        end
+        return old_warnOnce(key, msg, ...)
+    end
+
+    fetch("git_offline_dep", { git = { url = origin_dir, branch = "main" } })
+    p.warnOnce = old_warnOnce
+
+    test.istrue(warned)
+    local wks = p.global.getWorkspace("MyWorkspaceOffline")
+    test.isnotnil(test.getproject(wks, "GitDep"))
+
+    local clone_dir = path.join(CACHE_DIR, "git_offline_dep")
+    local _, cur_sha = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(init_sha, cur_sha)
+end
+
+function suite.branchOfflineFailsWhenNoLocalRepo()
+    local invalid_remote = path.join(TEST_DIR, "nonexistent_remote_dir_no_cache")
+    local ok, err = pcall(function()
+        fetch("git_no_cache", { git = { url = invalid_remote, branch = "main" } })
+    end)
+
+    test.isfalse(ok)
+    test.isnotnil(err:find("Failed to clone git repository", 1, true) or err:find("Failed to fetch", 1, true))
+end
+
+function suite.tagPinningReusesLocalTagWithoutNetwork()
+    local origin_dir = path.join(TEST_DIR, "origin_tag")
+    local init_sha = make_git_repo(origin_dir, "main")
+    m.git_exec({"tag", "v1.0.0"}, origin_dir)
+
+    -- 1. Initial fetch with tag
+    fetch("git_tag_dep", { git = { url = origin_dir, tag = "v1.0.0" } })
+
+    local clone_dir = path.join(CACHE_DIR, "git_tag_dep")
+    local _, cur_sha = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(init_sha, cur_sha)
+
+    -- 2. Remove origin directory to simulate offline / network unreachable
+    m.safe_rmdir(origin_dir)
+
+    -- 3. Reset in-memory fetch registry and fetch again with local tag
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspaceTag"
+        configurations { "Debug", "Release" }
+
+    fetch("git_tag_dep", { git = { url = origin_dir, tag = "v1.0.0" } })
+
+    local wks = p.global.getWorkspace("MyWorkspaceTag")
+    test.isnotnil(test.getproject(wks, "GitDep"))
+end
+
+function suite.commitPinningReusesLocalCommitWithoutNetwork()
+    local origin_dir = path.join(TEST_DIR, "origin_commit")
+    local init_sha = make_git_repo(origin_dir, "main")
+
+    -- 1. Initial fetch with commit SHA
+    fetch("git_commit_dep", { git = { url = origin_dir, commit = init_sha } })
+
+    local clone_dir = path.join(CACHE_DIR, "git_commit_dep")
+    local _, cur_sha = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(init_sha, cur_sha)
+
+    -- 2. Remove origin directory to simulate offline / network unreachable
+    m.safe_rmdir(origin_dir)
+
+    -- 3. Reset in-memory fetch registry and fetch again with local commit
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspaceCommit"
+        configurations { "Debug", "Release" }
+
+    fetch("git_commit_dep", { git = { url = origin_dir, commit = init_sha } })
+
+    local wks = p.global.getWorkspace("MyWorkspaceCommit")
+    test.isnotnil(test.getproject(wks, "GitDep"))
+end
+
+function suite.defaultBranchTracking()
+    local origin_dir = path.join(TEST_DIR, "origin_default")
+    local sha1 = make_git_repo(origin_dir, "main")
+
+    -- Fetch without specifying branch/tag/commit (string or table with only url)
+    fetch("git_default_dep", { git = origin_dir })
+
+    local clone_dir = path.join(CACHE_DIR, "git_default_dep")
+    local _, cur_sha1 = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(sha1, cur_sha1)
+
+    -- Push second commit to default branch
+    write_file(path.join(origin_dir, "premake5.lua"), 'project "GitDefaultDepV2"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Second default commit"}, origin_dir)
+    local _, sha2 = m.git_exec({"rev-parse", "HEAD"}, origin_dir)
+
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspaceDefault2"
+        configurations { "Debug", "Release" }
+
+    fetch("git_default_dep", { git = origin_dir })
+
+    local wks2 = p.global.getWorkspace("MyWorkspaceDefault2")
+    test.isnotnil(test.getproject(wks2, "GitDefaultDepV2"))
+
+    local _, cur_sha2 = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(sha2, cur_sha2)
+end
+
+function suite.submoduleUpdateOnBranchSync()
+    local sub_dir = path.join(TEST_DIR, "origin_sub")
+    make_git_repo(sub_dir, "main")
+    write_file(path.join(sub_dir, "sub_file.txt"), "submodule content v1")
+    m.git_exec({"add", "."}, sub_dir)
+    m.git_exec({"commit", "-m", "Submodule initial"}, sub_dir)
+
+    local main_dir = path.join(TEST_DIR, "origin_main_with_sub")
+    make_git_repo(main_dir, "main")
+    m.git_exec({"-c", "protocol.file.allow=always", "submodule", "add", sub_dir, "sub_module"}, main_dir)
+    m.git_exec({"add", "."}, main_dir)
+    m.git_exec({"commit", "-m", "Add submodule"}, main_dir)
+
+    -- 1. Initial fetch
+    fetch("git_sub_dep", { git = { url = main_dir, branch = "main" } })
+
+    local clone_dir = path.join(CACHE_DIR, "git_sub_dep")
+    test.istrue(os.isfile(path.join(clone_dir, "sub_module", "sub_file.txt")))
+
+    -- 2. Update submodule upstream and commit in main
+    write_file(path.join(sub_dir, "sub_file.txt"), "submodule content v2")
+    m.git_exec({"add", "."}, sub_dir)
+    m.git_exec({"commit", "-m", "Submodule v2"}, sub_dir)
+
+    m.git_exec({"-c", "protocol.file.allow=always", "submodule", "update", "--remote"}, main_dir)
+    m.git_exec({"add", "."}, main_dir)
+    m.git_exec({"commit", "-m", "Bump submodule"}, main_dir)
+
+    -- 3. Fetch again and verify submodule updated to v2
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspaceSub2"
+        configurations { "Debug", "Release" }
+
+    fetch("git_sub_dep", { git = { url = main_dir, branch = "main" } })
+
+    local sub_file = path.join(clone_dir, "sub_module", "sub_file.txt")
+    local f = real_io_open(sub_file, "rb")
+    local content = f and f:read("*a") or ""
+    if f then f:close() end
+    test.isequal("submodule content v2", content)
+end

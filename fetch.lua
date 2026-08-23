@@ -204,6 +204,240 @@ end
 m.git_quote_arg = git_quote_arg
 m.git_exec = git_exec
 
+local function update_submodules_if_present(target_dir, opts)
+    local gitmodules_path = path.join(target_dir, ".gitmodules")
+    if os.isfile(gitmodules_path) then
+        local ok, err = git_exec({"-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"}, target_dir, opts)
+        if not ok then
+            p.warnOnce("fetch-submodule-" .. target_dir, "Failed to update git submodules in '%s':\n%s", target_dir, err)
+        end
+    end
+end
+
+local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_clone, opts)
+    if needs_clone then
+        local clone_args
+        if branch_name then
+            clone_args = {"-c", "protocol.file.allow=always", "clone", "--depth", "1", "--branch", branch_name, remote_url, target_dir, "--recursive"}
+        else
+            clone_args = {"-c", "protocol.file.allow=always", "clone", "--depth", "1", remote_url, target_dir, "--recursive"}
+        end
+        local clone_ok, clone_err = git_exec(clone_args, nil, opts)
+        if not clone_ok then
+            return false, "Failed to clone git repository '" .. name .. "':\n" .. clone_err
+        end
+        update_submodules_if_present(target_dir, opts)
+        return true, nil
+    end
+
+    -- Existing checkout: determine effective branch
+    local effective_branch = branch_name
+    if not effective_branch then
+        local ok_br, cur_br = git_exec({"rev-parse", "--abbrev-ref", "HEAD"}, target_dir, opts)
+        if ok_br and cur_br ~= "" and cur_br ~= "HEAD" then
+            effective_branch = cur_br
+        end
+    end
+
+    -- 1. Get current local commit SHA
+    local cur_ok, current_sha = git_exec({"rev-parse", "HEAD"}, target_dir, opts)
+    current_sha = cur_ok and current_sha or ""
+
+    -- 2. Fetch the latest commit for this branch from origin
+    local fetch_args
+    if effective_branch then
+        fetch_args = {"fetch", "--depth", "1", "origin", effective_branch}
+    else
+        fetch_args = {"fetch", "--depth", "1", "origin"}
+    end
+
+    local fetch_ok, fetch_err = git_exec(fetch_args, target_dir, opts)
+
+    if fetch_ok then
+        -- Get the newly fetched remote commit SHA
+        local rem_ok, remote_sha = git_exec({"rev-parse", "FETCH_HEAD"}, target_dir, opts)
+        remote_sha = rem_ok and remote_sha or ""
+
+        if remote_sha ~= "" and (current_sha == "" or current_sha ~= remote_sha) then
+            if p.info then
+                p.info("[fetch] Updating '%s' (%s) to latest commit %s", name, effective_branch or "default", remote_sha:sub(1, 8))
+            end
+
+            -- Checkout and reset branch to FETCH_HEAD
+            local checkout_args
+            if effective_branch and effective_branch ~= "HEAD" then
+                checkout_args = {"checkout", "-B", effective_branch, "FETCH_HEAD"}
+            else
+                checkout_args = {"checkout", "FETCH_HEAD"}
+            end
+
+            local checkout_ok, checkout_err = git_exec(checkout_args, target_dir, opts)
+            if not checkout_ok then
+                return false, "Failed to checkout branch " .. tostring(effective_branch or "FETCH_HEAD") .. " for '" .. name .. "':\n" .. checkout_err
+            end
+
+            update_submodules_if_present(target_dir, opts)
+        else
+            -- Check if we are on the expected branch
+            if effective_branch and effective_branch ~= "HEAD" then
+                local cur_ref_ok, cur_ref = git_exec({"rev-parse", "--abbrev-ref", "HEAD"}, target_dir, opts)
+                if cur_ref_ok and cur_ref ~= effective_branch then
+                    local checkout_ok, checkout_err = git_exec({"checkout", effective_branch}, target_dir, opts)
+                    if not checkout_ok then
+                        return false, "Failed to switch to branch '" .. effective_branch .. "' for '" .. name .. "':\n" .. checkout_err
+                    end
+                end
+            end
+        end
+
+        return true, nil
+    else
+        -- Network / fetch failed: fallback to cached local checkout if valid
+        if current_sha ~= "" then
+            p.warnOnce("fetch-offline-" .. name,
+                "Unable to reach remote origin for dependency '%s' (branch '%s'). Using cached local commit (%s).\nDetails: %s",
+                name, effective_branch or "default", current_sha:sub(1, 8), fetch_err)
+            return true, nil
+        else
+            return false, "Failed to fetch remote branch for dependency '" .. name .. "' and no valid local checkout exists:\n" .. fetch_err
+        end
+    end
+end
+
+local function sync_git_tag(name, target_dir, tag_name, remote_url, needs_clone, opts)
+    if needs_clone then
+        local clone_args = {"-c", "protocol.file.allow=always", "clone", "--depth", "1", "--branch", tag_name, remote_url, target_dir, "--recursive"}
+        local clone_ok, clone_err = git_exec(clone_args, nil, opts)
+        if not clone_ok then
+            return false, "Failed to clone git tag '" .. tag_name .. "' for '" .. name .. "':\n" .. clone_err
+        end
+        update_submodules_if_present(target_dir, opts)
+        return true, nil
+    end
+
+    -- Existing checkout: check if tag commit exists locally (tag is immutable)
+    local des_ok, tag_sha = git_exec({"rev-parse", "--verify", "refs/tags/" .. tag_name .. "^{commit}"}, target_dir, opts)
+    if not des_ok then
+        des_ok, tag_sha = git_exec({"rev-parse", "--verify", tag_name .. "^{commit}"}, target_dir, opts)
+    end
+    tag_sha = des_ok and tag_sha or ""
+
+    if tag_sha ~= "" then
+        -- Local cache hit: tag is already present locally
+        local cur_ok, cur_sha = git_exec({"rev-parse", "HEAD"}, target_dir, opts)
+        cur_sha = cur_ok and cur_sha or ""
+        if cur_sha ~= tag_sha then
+            local co_ok, co_err = git_exec({"checkout", "tags/" .. tag_name}, target_dir, opts)
+            if not co_ok then
+                co_ok, co_err = git_exec({"checkout", tag_name}, target_dir, opts)
+            end
+            if not co_ok then
+                return false, "Failed to checkout local tag '" .. tag_name .. "' for '" .. name .. "':\n" .. co_err
+            end
+            update_submodules_if_present(target_dir, opts)
+        end
+        return true, nil
+    else
+        -- Tag not present locally: fetch from origin
+        local fetch_ok, fetch_err = git_exec({"fetch", "--depth", "1", "origin", "refs/tags/" .. tag_name .. ":refs/tags/" .. tag_name}, target_dir, opts)
+        if not fetch_ok then
+            fetch_ok, fetch_err = git_exec({"fetch", "--tags"}, target_dir, opts)
+        end
+        if not fetch_ok then
+            return false, "Failed to fetch git tag '" .. tag_name .. "' for '" .. name .. "':\n" .. fetch_err
+        end
+
+        local co_ok, co_err = git_exec({"checkout", "tags/" .. tag_name}, target_dir, opts)
+        if not co_ok then
+            co_ok, co_err = git_exec({"checkout", tag_name}, target_dir, opts)
+        end
+        if not co_ok then
+            return false, "Failed to checkout git tag '" .. tag_name .. "' for '" .. name .. "':\n" .. co_err
+        end
+        update_submodules_if_present(target_dir, opts)
+        return true, nil
+    end
+end
+
+local function sync_git_commit(name, target_dir, commit_sha, remote_url, needs_clone, opts)
+    if needs_clone then
+        local clone_args = {"-c", "protocol.file.allow=always", "clone", remote_url, target_dir, "--recursive"}
+        local clone_ok, clone_err = git_exec(clone_args, nil, opts)
+        if not clone_ok then
+            return false, "Failed to clone repository for commit pinning '" .. name .. "':\n" .. clone_err
+        end
+        local co_ok, co_err = git_exec({"checkout", commit_sha}, target_dir, opts)
+        if not co_ok then
+            return false, "Failed to checkout commit " .. commit_sha .. " for '" .. name .. "':\n" .. co_err
+        end
+        update_submodules_if_present(target_dir, opts)
+        return true, nil
+    end
+
+    -- Existing checkout: check if commit exists locally (commit SHA is immutable)
+    local cat_ok, _ = git_exec({"cat-file", "-e", commit_sha .. "^{commit}"}, target_dir, opts)
+    if not cat_ok then
+        cat_ok, _ = git_exec({"rev-parse", "--verify", commit_sha .. "^{commit}"}, target_dir, opts)
+    end
+
+    if cat_ok then
+        -- Commit exists locally
+        local cur_ok, cur_sha = git_exec({"rev-parse", "HEAD"}, target_dir, opts)
+        cur_sha = cur_ok and cur_sha or ""
+        if cur_sha ~= commit_sha and not cur_sha:startswith(commit_sha) then
+            local co_ok, co_err = git_exec({"checkout", commit_sha}, target_dir, opts)
+            if not co_ok then
+                return false, "Failed to checkout commit " .. commit_sha .. " for '" .. name .. "':\n" .. co_err
+            end
+            update_submodules_if_present(target_dir, opts)
+        end
+        return true, nil
+    else
+        -- Commit not present locally: fetch from origin
+        local fetch_ok, fetch_err = git_exec({"fetch", "origin", commit_sha}, target_dir, opts)
+        if not fetch_ok then
+            return false, "Failed to fetch commit " .. commit_sha .. " for '" .. name .. "':\n" .. fetch_err
+        end
+        local co_ok, co_err = git_exec({"checkout", commit_sha}, target_dir, opts)
+        if not co_ok then
+            return false, "Failed to checkout commit " .. commit_sha .. " for '" .. name .. "':\n" .. co_err
+        end
+        update_submodules_if_present(target_dir, opts)
+        return true, nil
+    end
+end
+
+local function normalize_url(url)
+    url = tostring(url or ""):match("^%s*(.-)%s*$") or ""
+    url = url:gsub("\\", "/")
+    url = url:gsub("/+$", "")
+    if url:sub(-4):lower() == ".git" then
+        url = url:sub(1, -5)
+    end
+    return url:lower()
+end
+
+local function safe_rmdir(dir_path)
+    if not dir_path or not os.isdir(dir_path) then
+        return true
+    end
+    if os.ishost("windows") then
+        local win_path = dir_path:gsub("/", "\\")
+        os.execute('rd /s /q "' .. win_path .. '" >nul 2>nul')
+        if not os.isdir(dir_path) then
+            return true
+        end
+    else
+        os.execute('rm -rf "' .. dir_path .. '" >/dev/null 2>&1')
+        if not os.isdir(dir_path) then
+            return true
+        end
+    end
+    return os.rmdir(dir_path)
+end
+
+m.safe_rmdir = safe_rmdir
+
 local function fetch_git_source(name, source, options, target_dir)
     -- Check if git is available
     local git_ok, git_ver_or_err = git_exec({"--version"})
@@ -217,142 +451,63 @@ local function fetch_git_source(name, source, options, target_dir)
         return false, "Failed to create fetch cache directory: " .. cache_create_err
     end
 
-    local is_branch_checkout = source.git.branch ~= nil or source.git.tag ~= nil
-    
+    local git_info = source.git
+    if type(git_info) == "string" then
+        git_info = { url = git_info }
+    end
+    local remote_url = git_info.url or ""
+
     -- Check if the target directory already exists and has a .git directory
     local has_git_repo = os.isdir(target_dir) and os.isdir(path.join(target_dir, ".git"))
     local needs_clone = false
 
     if has_git_repo then
         -- Check if it's the desired repository by checking the remote URL
-        local remote_ok, remote_url = git_exec({"config", "--get", "remote.origin.url"}, target_dir)
-        remote_url = remote_ok and remote_url or ""
+        local remote_ok, cur_remote_url = git_exec({"config", "--get", "remote.origin.url"}, target_dir)
+        cur_remote_url = remote_ok and cur_remote_url or ""
 
-        local function normalize_url(url)
-            url = url:match("^%s*(.-)%s*$") or ""
-            if url:sub(-4) == ".git" then
-                url = url:sub(1, -5)
-            end
-            return url:lower()
-        end
-
-        if normalize_url(remote_url) ~= normalize_url(source.git.url) then
-            -- Remove the contents of the target directory if it's not the desired repository
-            local ok = true
+        if normalize_url(cur_remote_url) ~= normalize_url(remote_url) then
+            -- Remote changed; clean out target directory for fresh clone
             if os.isdir(target_dir) then
-                ok, err = os.rmdir(target_dir)
-            end
-
-            if ok then
-                ok, err = os.mkdir(target_dir)
-            end
-
-            if not ok then
-                p.error("Failed to prepare directory: " .. target_dir)
+                local ok, err = safe_rmdir(target_dir)
+                if not ok then
+                    p.error("Failed to clean directory for fresh clone: " .. target_dir)
+                end
             end
             needs_clone = true
         end
     else
-        -- If the target directory exists, clean it out; otherwise create it
-        local ok = true
         if os.isdir(target_dir) then
-            ok, err = os.rmdir(target_dir)
+            local ok, err = safe_rmdir(target_dir)
+            if not ok then
+                p.error("Failed to clean directory: " .. target_dir)
+            end
         end
-
-        if ok then
-            ok, err = os.mkdir(target_dir)
-        end
-
-        if not ok then
-            p.error("Failed to prepare directory: " .. target_dir)
-        end
-
         needs_clone = true
     end
 
-    if is_branch_checkout then
-        local ref = source.git.branch or source.git.tag
-        if needs_clone then
-            local clone_ok, clone_err = git_exec({"clone", "--depth", "1", "--branch", ref, source.git.url, target_dir, "--recursive"})
-            if not clone_ok then
-                return false, "Failed to clone git repository with ref " .. ref .. ":\n" .. clone_err
-            end
-        else
-            -- If the repository already exists and is the correct one, ensure we're on the correct branch/tag
-            -- Get current HEAD commit SHA
-            local cur_ok, current_sha = git_exec({"rev-parse", "HEAD"}, target_dir)
-            current_sha = cur_ok and current_sha or ""
-
-            -- Dereference desired_ref (branch or annotated tag) to its target commit SHA
-            local des_ok, desired_sha = git_exec({"rev-parse", "--verify", ref .. "^{commit}"}, target_dir)
-            desired_sha = des_ok and desired_sha or ""
-
-            if not cur_ok or not des_ok or current_sha == "" or desired_sha == "" or current_sha ~= desired_sha then
-                -- Fetch tags and remote refs in case the desired ref is missing or updated
-                local fetch_ok, fetch_err = git_exec({"fetch", "--tags"}, target_dir)
-                if not fetch_ok then
-                    return false, "Failed to fetch git tags for repository:\n" .. fetch_err
-                end
-
-                -- Re-verify desired ref SHA after fetching
-                local redes_ok, redes_sha = git_exec({"rev-parse", "--verify", ref .. "^{commit}"}, target_dir)
-                desired_sha = redes_ok and redes_sha or ""
-
-                if current_sha ~= desired_sha then
-                    local checkout_ok, checkout_err = git_exec({"checkout", ref}, target_dir)
-                    if not checkout_ok then
-                        return false, "Failed to checkout git ref " .. ref .. ":\n" .. checkout_err
-                    end
-                end
-            end
-        end
-
-        local script_name = options and options.script or "premake5.lua"
-        local script_file = path.join(target_dir, script_name)
-        return true, script_file
+    local ok, err
+    if git_info.tag ~= nil then
+        ok, err = sync_git_tag(name, target_dir, git_info.tag, remote_url, needs_clone, options)
+    elseif git_info.commit ~= nil then
+        ok, err = sync_git_commit(name, target_dir, git_info.commit, remote_url, needs_clone, options)
     else
-        if needs_clone then
-            local clone_args
-            if source.git.commit ~= nil then
-                clone_args = {"clone", source.git.url, target_dir, "--recursive"}
-            else
-                clone_args = {"clone", "--depth", "1", source.git.url, target_dir, "--recursive"}
-            end
-            local clone_ok, clone_err = git_exec(clone_args)
-            if not clone_ok then
-                return false, "Failed to clone git repository:\n" .. clone_err
-            end
-        end
-
-        local has_commit = source.git.commit ~= nil
-        if has_commit then
-            local cur_ok, current_commit = git_exec({"rev-parse", "HEAD"}, target_dir)
-            current_commit = cur_ok and current_commit or ""
-            if current_commit ~= source.git.commit then
-                -- Fetch the specific commit if it's not already present
-                local fetch_ok, fetch_err = git_exec({"fetch", "origin", source.git.commit}, target_dir)
-                if not fetch_ok then
-                    return false, "Failed to fetch git commit " .. source.git.commit .. ":\n" .. fetch_err
-                end
-
-                local checkout_ok, checkout_err = git_exec({"checkout", source.git.commit}, target_dir)
-                if not checkout_ok then
-                    return false, "Failed to checkout git commit " .. source.git.commit .. ":\n" .. checkout_err
-                end
-            end
-        else
-            -- If no specific commit is specified, ensure we're on the latest commit of the default branch
-            local pull_ok, pull_err = git_exec({"pull"}, target_dir)
-            if not pull_ok then
-                return false, "Failed to pull latest changes from git repository:\n" .. pull_err
-            end
-        end
-
-        local script_name = options and options.script or "premake5.lua"
-        local script_file = path.join(target_dir, script_name)
-        return true, script_file
+        ok, err = sync_git_branch(name, target_dir, git_info.branch, remote_url, needs_clone, options)
     end
+
+    if not ok then
+        return false, err
+    end
+
+    local script_name = options and options.script or "premake5.lua"
+    local script_file = path.join(target_dir, script_name)
+    return true, script_file
 end
+
+m.sync_git_branch = sync_git_branch
+m.sync_git_tag = sync_git_tag
+m.sync_git_commit = sync_git_commit
+m.fetch_git_source = fetch_git_source
 
 local function fetch_path_source(name, source, options, target_dir, caller_dir)
     local raw_path = source.path or source["local"]
@@ -463,15 +618,11 @@ local function normalize_source(source, options, caller_dir)
         if type(git_info) == "string" then
             git_info = { url = git_info }
         end
-        local url = git_info.url or ""
-        url = url:match("^%s*(.-)%s*$") or ""
-        if url:sub(-4) == ".git" then
-            url = url:sub(1, -5)
-        end
+        local url = normalize_url(git_info.url)
         local script_name = options and options.script or "premake5.lua"
         return {
             type = "git",
-            url = url:lower(),
+            url = url,
             branch = git_info.branch,
             tag = git_info.tag,
             commit = git_info.commit,
