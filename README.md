@@ -23,10 +23,13 @@ Instead of requiring developers to manually vendor third-party libraries in-tree
 - [ ] **HTTP(S) Archives**
   - [ ] Downloading `.zip` archives over HTTP(S)
   - [ ] Extracting archive files into dependency cache
-- [x] **Premake Workspace Integration**
+- [x] **Premake Workspace Integration & Shielding**
   - [x] Sandboxed inclusion of fetched `premake5.lua`
   - [x] Global namespace isolation (traps accidental global variable leaks)
-  - [x] Dynamic project lifting into host workspace (with workspace-property filtering)
+  - [x] Reflection-based workspace field stripping & sanitization
+  - [x] Procedural host workspace build setting shielding (prevents host flags/defines from leaking into vendor projects)
+  - [x] Granular workspace setting inheritance (`inherit`)
+  - [x] Workspace usage rule and requirements lifting (`usages`)
   - [x] Dependency caching (`.premake/fetch_cache/`)
   - [x] Deduplication of identical dependencies across projects
 - [x] **Exports & Registry System**
@@ -34,9 +37,11 @@ Instead of requiring developers to manually vendor third-party libraries in-tree
   - [x] Global registry lookup via `fetch.get(name)` / `premake.modules.fetch.get(name)`
   - [x] Cross-dependency export consumption
   - [x] Host option pass-through (`fetch_options`)
-- [x] **Configuration Overrides**
-  - [x] Solution folder / group assignment (`group`)
+- [x] **Configuration Overrides & Matrix Mapping**
+  - [x] Solution folder / group assignment & hierarchical composition (`group`)
   - [x] Declarative compiler warning overrides (`warnings`)
+  - [x] Configuration matrix remapping (`config_map`)
+  - [x] Platform matrix remapping (`platform_map`)
   - [x] Custom project configuration callbacks (`config = function(prj) ... end`)
   - [x] Automatic project tagging (`fetched`, `dependency:<name>`)
 - [x] **Test & Validation Suite**
@@ -51,8 +56,12 @@ Instead of requiring developers to manually vendor third-party libraries in-tree
 * **No In-Tree Vendoring**: Keep repository sizes lean without committing third-party source trees into your main project repository.
 * **Submodule Alternative**: Avoid git submodule friction, detached HEAD states, and recursive sync headaches across different developer environments.
 * **Seamless Workspace Integration**: Fetched dependencies containing a `premake5.lua` script have their project definitions automatically lifted into the active host workspace.
+* **Host Workspace Shielding**: Host workspace build settings (defines, flags, warnings, toolsets, includedirs) do not accidentally leak into third-party dependencies, preventing vendor compilation breaks.
+* **Granular Inheritance Control**: Dependencies can selectively opt-in to inherit specific host settings (or all) via `inherit = { ... }` or `inherit = true`.
+* **Matrix Remapping**: Map mismatched dependency configurations (e.g. `RelWithDebInfo`, `Development`) and platforms (e.g. `Win64`, `x86_64`) into host configurations without altering upstream scripts.
+* **Hierarchical Grouping**: Intelligently compose ambient host solution folders, override groups, and internal dependency groups into clean IDE folder hierarchies.
+* **Usage Rule Lifting**: Automatically lift dependency workspace usage rules into the host workspace for seamless consumption via `uses`.
 * **Sandboxed & Safe**: Dependencies execute within an isolated environment, preventing accidental global variable pollution while preserving options and API registrations.
-* **Declarative Customization**: Easily organize dependencies into IDE solution folders, disable vendor warnings, or inject build settings without modifying upstream scripts.
 
 ---
 
@@ -98,17 +107,27 @@ include "path/to/premake-fetch/fetch"
 
 workspace "MyApplication"
     configurations { "Debug", "Release" }
+    platforms { "x64" }
+    defaultplatform "x64"
     architecture "x86_64"
 
+    -- Host build settings (shielded from dependencies by default)
+    defines { "APP_STRICT_MODE=1" }
+    fatalwarnings { "All" }
+    warnings "Extra"
+
     -- Fetch a dependency from Git with options
-    local fmt = fetch("fmt", {
+    local example_lib = fetch("example_lib", {
             git = {
-                url = "https://github.com/fmtlib/fmt.git",
-                tag = "10.2.1"
+                url = "https://github.com/example/example-lib.git",
+                tag = "v1.2.0"
             }
         }, {
             group = "Vendor",     -- Place in IDE folder "Vendor"
-            warnings = "Off"      -- Suppress warnings in vendor code
+            warnings = "Off",     -- Suppress compiler warnings in vendor code
+            config_map = {        -- Map upstream configuration names to host configurations
+                ["Release"] = "RelWithDebInfo"
+            }
         })
 
     project "MyApp"
@@ -118,8 +137,8 @@ workspace "MyApplication"
         files { "src/**.cpp" }
         
         -- Use exported include directory and link against the lifted project
-        includedirs { fmt.include_dir }
-        links { "fmt" }
+        includedirs { example_lib.include_dir }
+        links { "example_lib" }
 ```
 
 ---
@@ -135,7 +154,8 @@ local dep = fetch("my-lib", {
         git = { url = "https://github.com/example/my-lib.git", branch = "main" }
     }, {
         group = "Vendor",
-        warnings = "Off"
+        warnings = "Off",
+        inherit = { "defines" }
     })
 ```
 
@@ -149,7 +169,8 @@ local dep = fetch({
             branch = "main"
         },
         group = "Vendor",
-        warnings = "Off"
+        warnings = "Off",
+        inherit = { "defines" }
     })
 ```
 
@@ -225,18 +246,153 @@ fetch("my-project", {
 
 ---
 
-## Configuration Overrides
+## Configuration Overrides & Options
 
-`premake-fetch` gives the host workspace full control over how fetched projects are configured and organized:
+`premake-fetch` provides deep control over how fetched projects are organized, configured, and shielded within the host workspace:
 
 | Option | Type | Description |
 | :--- | :--- | :--- |
-| `group` | `string` | Sets the IDE solution folder/group for the dependency's projects (e.g. `"Vendor"` or `"ThirdParty/Graphics"`). |
+| `group` | `string` \| `false` | Sets or composes the IDE solution folder/group (e.g. `"Vendor"`). Supports hierarchical composition. Set to `false` to opt out of grouping. |
 | `warnings` | `string` | Sets compiler warning level for the fetched projects (e.g. `"Off"`, `"Extra"`, `"Default"`). |
+| `inherit` | `boolean` \| `table` | Controls host workspace build setting inheritance. Defaults to `false` (shielded). Pass `true` to inherit all host settings, or a list/table to inherit specific fields. |
+| `config_map` | `table` | Remaps upstream dependency configuration names to host configurations (e.g. `{ ["Release"] = "RelWithDebInfo" }`). |
+| `platform_map` | `table` | Remaps upstream dependency platform names to host platforms (e.g. `{ ["x64"] = "x86_64", ["Win32"] = "x86" }`). |
 | `script` | `string` | Specifies an alternate build script filename (defaults to `"premake5.lua"`). |
 | `config` | `function(prj)` | Custom callback executed with the project active in scope, allowing arbitrary Premake API calls. |
 
-### Example: Using Overrides and Config Callbacks
+---
+
+### 1. Host Workspace Shielding & Setting Inheritance (`inherit`)
+
+By default, Premake propagates all build settings defined at the `workspace` level (such as `defines`, `warnings`, `fatalwarnings`, `buildoptions`, and `toolset`) to every project in the workspace. For external third-party dependencies, this often causes build failures (e.g. when the host enables strict `/WX` warnings or host-specific preprocessor macros).
+
+`premake-fetch` automatically **shields** lifted dependency projects by intercepting Premake's oven baking model using reflection. Host workspace build settings are filtered out of fetched projects by default, while settings defined within the dependency itself and Premake global system blocks are fully preserved.
+
+#### Granular Opt-In Inheritance
+
+If a dependency needs specific host workspace settings, you can opt-in selectively:
+
+```lua
+workspace "MyWorkspace"
+    configurations { "Debug", "Release" }
+    defines { "SHARED_API_VERSION=2", "HOST_STRICT_DEF=1" }
+    includedirs { "host/shared_includes" }
+    toolset "clang"
+    warnings "Extra"
+    fatalwarnings { "All" }
+
+    -- 1. Default (Fully Shielded): Does not inherit any host build settings
+    fetch("mock_lib", { path = "./vendor/mock_lib" })
+
+    -- 2. Granular Inheritance (Array Syntax): Only inherits 'defines' and 'includedirs'
+    fetch("shared_lib", {
+            path = "./vendor/shared_lib"
+        }, {
+            inherit = { "defines", "includedirs" }
+        })
+
+    -- 3. Granular Inheritance (Dictionary Syntax): Selective boolean flags
+    fetch("another_lib", {
+            path = "./vendor/another_lib"
+        }, {
+            inherit = {
+                defines = true,
+                toolset = true,
+                warnings = false,
+                fatalwarnings = false
+            }
+        })
+
+    -- 4. Inherit All: Inherit all host workspace build settings
+    fetch("in_tree_module", {
+            path = "./modules/in_tree_module"
+        }, {
+            inherit = true
+        })
+```
+
+---
+
+### 2. Solution Folders & Hierarchical Grouping (`group`)
+
+`premake-fetch` intelligently handles IDE solution folders across three distinct layers:
+1. **Ambient Host Group**: An active `group` block in the host script enclosing the `fetch()` call.
+2. **Override Group**: The `group` option supplied in `fetch(..., { group = "..." })`.
+3. **Internal Dependency Group**: Groups declared inside the dependency's own `premake5.lua`.
+
+These layers compose hierarchically with automatic slash normalization:
+
+```lua
+workspace "MyWorkspace"
+    -- Ambient group in host script
+    group "Dependencies"
+        -- Composes: "Dependencies" + "Vendor" -> "Dependencies/Vendor"
+        -- (Internal projects like "Core" become "Dependencies/Vendor/Core")
+        fetch("tempest", {
+                path = "./vendor/tempest"
+            }, {
+                group = "Vendor"
+            })
+
+        -- Opt-out: leaves dependency's internal groups untouched without ambient prefix
+        fetch("legacy_lib", {
+                path = "./vendor/legacy_lib"
+            }, {
+                group = false
+            })
+    group "" -- Reset host group
+```
+
+The host workspace's active group scope is isolated during dependency execution and seamlessly restored afterwards.
+
+---
+
+### 3. Configuration & Platform Matrix Remapping (`config_map`, `platform_map`)
+
+External libraries frequently use different configuration names (e.g. `RelWithDebInfo`, `MinSizeRel`, `Development`, `Shipping`) or platform names (e.g. `Win64`, `x86_64`, `x86`, `ARM`) than your host workspace (`Debug`, `Release`, `x64`).
+
+`config_map` and `platform_map` automatically rewrite filter criteria across all project blocks, supporting simple filters, composite `or` expressions, negated filters (`not ...`), and multi-value lists:
+
+```lua
+fetch("engine_dep", {
+        path = "./vendor/engine_dep"
+    }, {
+        config_map = {
+            -- Map host 'Release' to upstream 'RelWithDebInfo' or 'MinSizeRel'
+            ["Release"] = { "RelWithDebInfo", "MinSizeRel" },
+            -- Map host 'Debug' to upstream 'Development'
+            ["Debug"] = "Development"
+        },
+        platform_map = {
+            -- Map host 'x64' to upstream 'Win64' or 'x86_64'
+            ["x64"] = { "Win64", "x86_64" },
+            -- Map host 'x86' to upstream 'Win32'
+            ["x86"] = "Win32"
+        }
+    })
+```
+
+When baked, filter blocks matching `configurations:RelWithDebInfo` or `platforms:Win64` seamlessly bind to your host workspace's `Release` and `x64` configurations.
+
+---
+
+### 4. Declarative Compiler Warnings (`warnings`)
+
+Suppress or enforce compiler warnings for third-party dependencies without modifying their source code:
+
+```lua
+fetch("third_party_lib", {
+        path = "./vendor/third_party_lib"
+    }, {
+        warnings = "Off"  -- Can be "Off", "Default", "Extra", or "High"
+    })
+```
+
+---
+
+### 5. Custom Configuration Callbacks (`config`)
+
+Execute arbitrary Premake code scoped to each lifted project:
 
 ```lua
 fetch("vendor_lib", {
@@ -251,19 +407,37 @@ fetch("vendor_lib", {
     })
 ```
 
-### Project Tagging & Filtering
+---
+
+### 6. Project Tagging & Filtering
 
 Every project lifted by `premake-fetch` is automatically assigned the following tags in `prj.tags`:
 * `"fetched"`
-* `"dependency:<name>"` (e.g. `"dependency:fmt"`)
+* `"dependency:<name>"` (e.g. `"dependency:example_lib"`)
 
 You can apply Premake filters targeting all fetched dependencies or specific ones:
 
 ```lua
 filter { "tags:fetched" }
-    fatalwarnings "All"
+    fatalwarnings "Off"
+
+filter { "tags:dependency:example_lib" }
+    defines { "EXAMPLE_STATIC_DEFINE" }
 filter {}
 ```
+
+---
+
+## Workspace Lifting & Sanitization Architecture
+
+When `fetch()` includes a dependency:
+
+1. **Reflection-Based Workspace Field Sanitization**:
+   If the dependency script defines a `workspace`, Premake reflection inspects all declared fields. Workspace-only container properties (`location`, `filename`, `startproject`, `defaultplatform`, `configurations`, `platforms`) are stripped, while valid build settings (defines, flags, includedirs) are cleanly transferred to member projects.
+2. **Workspace Usage Rule Lifting**:
+   Usage requirements defined on the dependency workspace (`workspace.usages`) are automatically lifted and registered into the host workspace, enabling host projects to consume them via `uses { "UsageName" }`.
+3. **Container Cleanup**:
+   Temporary workspaces created during dependency execution are purged from Premake's global registry, and the active container is restored to the host workspace.
 
 ---
 
@@ -318,7 +492,7 @@ local dep_exports = fetch.get("my_dep")
 
 ### 1. Unit Tests
 
-Run the full suite of unit tests verifying API signatures, sandboxing, overrides, and path providers:
+Run the full suite of unit tests verifying API signatures, sandboxing, overrides, shielding, grouping, and matrix mapping:
 
 ```bash
 premake5 test
