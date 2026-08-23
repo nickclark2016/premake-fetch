@@ -6,5 +6,6 @@ return {
     "test_sandbox.lua",
     "test_overrides.lua",
     "test_field_stripping.lua",
-    "test_lifting_patterns.lua"
+    "test_lifting_patterns.lua",
+    "test_block_shielding.lua"
 }

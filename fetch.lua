@@ -539,6 +539,8 @@ end
 local function apply_project_overrides(prj, options, dep_name, host_workspace)
     -- 0. Mark project as fetched
     prj._is_fetched = true
+    prj._fetch_options = options
+    prj._noinherit = true
 
     -- 1. Tag project
     local current_tags = prj.tags or {}
@@ -773,5 +775,166 @@ _G.fetch = setmetatable({
         return fetch_fn(...)
     end
 })
+
+-- Hook Premake's oven filterBlocks using procedural reflection
+p.oven = p.oven or {}
+
+if not p.oven.filterBlocks then
+    p.oven.filterBlocks = function(container, context)
+        local blocks = {}
+        local filter = (context and context.terms) or context or {}
+
+        if container.parent then
+            local parent_blocks = p.oven.filterBlocks(container.parent, context)
+            for _, blk in ipairs(parent_blocks) do
+                table.insert(blocks, blk)
+            end
+        end
+
+        local cblocks = container.blocks or {}
+        local abspath = filter.files
+        local basedir
+
+        for _, block in ipairs(cblocks) do
+            if abspath and block._basedir and block._basedir ~= basedir then
+                basedir = block._basedir
+                filter.files = path.getrelative(basedir, abspath)
+            end
+
+            if not filter or not block._criteria or p.criteria.matches(block._criteria, filter) then
+                table.insert(blocks, block)
+            end
+        end
+
+        filter.files = abspath
+        return blocks
+    end
+end
+
+p.override(p.configset, "compile", function(base, cset, filter)
+    if cset and cset.class and p.oven and p.oven.filterBlocks then
+        local result = p.configset.new()
+        result.blocks = p.oven.filterBlocks(cset, filter)
+        result.compiled = true
+        return result
+    end
+    return base(cset, filter)
+end)
+
+p.override(p.configset, "_fetchDirect", function(base, cset, field, filter, ctx, origin)
+    if cset and (cset._noinherit or cset.noinherit or cset._is_fetched) then
+        local old_parent = cset.parent
+        cset.parent = nil
+        local val = base(cset, field, filter, ctx, origin)
+        cset.parent = old_parent
+        return val
+    end
+    return base(cset, field, filter, ctx, origin)
+end)
+
+p.override(p.configset, "_fetchMerged", function(base, cset, field, filter, ctx, origin)
+    if cset and (cset._noinherit or cset.noinherit or cset._is_fetched) then
+        local old_parent = cset.parent
+        cset.parent = nil
+        local val = base(cset, field, filter, ctx, origin)
+        cset.parent = old_parent
+        return val
+    end
+    return base(cset, field, filter, ctx, origin)
+end)
+
+p.override(p.oven, "filterBlocks", function(base, container, context)
+    local blocks = base(container, context)
+
+    if not container or not container._is_fetched then
+        return blocks
+    end
+
+    local raw_inherit = container._fetch_options and container._fetch_options.inherit
+    local inherit_all = (raw_inherit == true)
+    local inherit_opts = {}
+
+    if type(raw_inherit) == "table" then
+        for k, v in pairs(raw_inherit) do
+            if type(k) == "number" and type(v) == "string" then
+                inherit_opts[v] = true
+            else
+                inherit_opts[k] = (v == true)
+            end
+        end
+    end
+
+    local isolated_blocks = {}
+
+    local function is_project_block(blk)
+        if blk._origin == container then
+            return true
+        end
+        if container._cfgset and blk._origin == container._cfgset then
+            return true
+        end
+        if container.project and blk._origin == container.project then
+            return true
+        end
+        if blk._origin and type(blk._origin) == "table" and blk._origin.name and container.name and blk._origin.name == container.name then
+            return true
+        end
+        return false
+    end
+
+    for _, blk in ipairs(blocks) do
+        -- If the block originated from the project itself or inherited from the dependency workspace, keep it
+        if is_project_block(blk) or blk._inherited_from_wks then
+            table.insert(isolated_blocks, blk)
+        else
+            -- Block originated from host workspace: filter out build settings via reflection unless opted in
+            local sanitized_host_blk = {}
+            local has_content = false
+
+            for k, v in pairs(blk) do
+                if k:sub(1, 1) == "_" then
+                    if k == "_removes" and type(v) == "table" then
+                        local sanitized_removes = {}
+                        local has_removes = false
+                        for rk, rv in pairs(v) do
+                            local rf = p.field.get(rk)
+                            local is_rem_build_setting = rf and rf.scopes and table.contains(rf.scopes, "config")
+                            local should_strip_rem = is_rem_build_setting and not inherit_all and (inherit_opts[rk] ~= true)
+                            if not should_strip_rem then
+                                sanitized_removes[rk] = rv
+                                has_removes = true
+                            end
+                        end
+                        if has_removes then
+                            sanitized_host_blk._removes = sanitized_removes
+                            has_content = true
+                        end
+                    else
+                        sanitized_host_blk[k] = v
+                    end
+                else
+                    local f = p.field.get(k)
+                    local is_build_setting = f and f.scopes and table.contains(f.scopes, "config")
+
+                    local should_strip = is_build_setting
+                    if should_strip and (inherit_all or inherit_opts[k] == true) then
+                        should_strip = false
+                    end
+
+                    if not should_strip then
+                        sanitized_host_blk[k] = v
+                        has_content = true
+                    end
+                end
+            end
+
+            if has_content then
+                table.insert(isolated_blocks, sanitized_host_blk)
+            end
+        end
+    end
+
+    return isolated_blocks
+end)
 
 return m
