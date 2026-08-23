@@ -279,3 +279,185 @@ function suite.submoduleUpdateOnBranchSync()
     if f then f:close() end
     test.isequal("submodule content v2", content)
 end
+
+function suite.submoduleUpdateOnTagSwitch()
+    local sub_dir = path.join(TEST_DIR, "origin_sub_tag")
+    make_git_repo(sub_dir, "main")
+    write_file(path.join(sub_dir, "sub_file.txt"), "submodule tag v1")
+    m.git_exec({"add", "."}, sub_dir)
+    m.git_exec({"commit", "-m", "Sub initial"}, sub_dir)
+
+    local main_dir = path.join(TEST_DIR, "origin_main_tag")
+    make_git_repo(main_dir, "main")
+    m.git_exec({"-c", "protocol.file.allow=always", "submodule", "add", sub_dir, "sub_module"}, main_dir)
+    m.git_exec({"add", "."}, main_dir)
+    m.git_exec({"commit", "-m", "Add submodule for v1"}, main_dir)
+    m.git_exec({"tag", "v1.0.0"}, main_dir)
+
+    -- Update submodule and create tag v2.0.0
+    write_file(path.join(sub_dir, "sub_file.txt"), "submodule tag v2")
+    m.git_exec({"add", "."}, sub_dir)
+    m.git_exec({"commit", "-m", "Sub v2"}, sub_dir)
+
+    m.git_exec({"-c", "protocol.file.allow=always", "submodule", "update", "--remote"}, main_dir)
+    m.git_exec({"add", "."}, main_dir)
+    m.git_exec({"commit", "-m", "Bump submodule for v2"}, main_dir)
+    m.git_exec({"tag", "v2.0.0"}, main_dir)
+
+    -- 1. Fetch v1.0.0
+    fetch("git_tag_sub_dep", { git = { url = main_dir, tag = "v1.0.0" } })
+    local clone_dir = path.join(CACHE_DIR, "git_tag_sub_dep")
+    local sub_file = path.join(clone_dir, "sub_module", "sub_file.txt")
+
+    local f1 = real_io_open(sub_file, "rb")
+    local c1 = f1 and f1:read("*a") or ""
+    if f1 then f1:close() end
+    test.isequal("submodule tag v1", c1)
+
+    -- 2. Switch to v2.0.0
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspaceTag2"
+        configurations { "Debug", "Release" }
+
+    fetch("git_tag_sub_dep", { git = { url = main_dir, tag = "v2.0.0" } })
+
+    local f2 = real_io_open(sub_file, "rb")
+    local c2 = f2 and f2:read("*a") or ""
+    if f2 then f2:close() end
+    test.isequal("submodule tag v2", c2)
+end
+
+function suite.submoduleUpdateOnCommitSwitch()
+    local sub_dir = path.join(TEST_DIR, "origin_sub_commit")
+    make_git_repo(sub_dir, "main")
+    write_file(path.join(sub_dir, "sub_file.txt"), "submodule commit v1")
+    m.git_exec({"add", "."}, sub_dir)
+    m.git_exec({"commit", "-m", "Sub initial"}, sub_dir)
+
+    local main_dir = path.join(TEST_DIR, "origin_main_commit")
+    make_git_repo(main_dir, "main")
+    m.git_exec({"-c", "protocol.file.allow=always", "submodule", "add", sub_dir, "sub_module"}, main_dir)
+    m.git_exec({"add", "."}, main_dir)
+    m.git_exec({"commit", "-m", "Add submodule for commit 1"}, main_dir)
+    local _, sha1 = m.git_exec({"rev-parse", "HEAD"}, main_dir)
+    sha1 = sha1:match("^%s*(.-)%s*$")
+
+    -- Update submodule and commit 2
+    write_file(path.join(sub_dir, "sub_file.txt"), "submodule commit v2")
+    m.git_exec({"add", "."}, sub_dir)
+    m.git_exec({"commit", "-m", "Sub v2"}, sub_dir)
+
+    m.git_exec({"-c", "protocol.file.allow=always", "submodule", "update", "--remote"}, main_dir)
+    m.git_exec({"add", "."}, main_dir)
+    m.git_exec({"commit", "-m", "Bump submodule for commit 2"}, main_dir)
+    local _, sha2 = m.git_exec({"rev-parse", "HEAD"}, main_dir)
+    sha2 = sha2:match("^%s*(.-)%s*$")
+
+    -- 1. Fetch sha1
+    fetch("git_commit_sub_dep", { git = { url = main_dir, commit = sha1 } })
+    local clone_dir = path.join(CACHE_DIR, "git_commit_sub_dep")
+    local sub_file = path.join(clone_dir, "sub_module", "sub_file.txt")
+
+    local f1 = real_io_open(sub_file, "rb")
+    local c1 = f1 and f1:read("*a") or ""
+    if f1 then f1:close() end
+    test.isequal("submodule commit v1", c1)
+
+    -- 2. Switch to sha2
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspaceCommit2"
+        configurations { "Debug", "Release" }
+
+    fetch("git_commit_sub_dep", { git = { url = main_dir, commit = sha2 } })
+
+    local f2 = real_io_open(sub_file, "rb")
+    local c2 = f2 and f2:read("*a") or ""
+    if f2 then f2:close() end
+    test.isequal("submodule commit v2", c2)
+end
+
+function suite.submoduleOptOutViaOptions()
+    local sub_dir = path.join(TEST_DIR, "origin_sub_opt1")
+    make_git_repo(sub_dir, "main")
+    write_file(path.join(sub_dir, "sub_file.txt"), "submodule content")
+    m.git_exec({"add", "."}, sub_dir)
+    m.git_exec({"commit", "-m", "Sub initial"}, sub_dir)
+
+    local main_dir = path.join(TEST_DIR, "origin_main_opt1")
+    make_git_repo(main_dir, "main")
+    m.git_exec({"-c", "protocol.file.allow=always", "submodule", "add", sub_dir, "sub_module"}, main_dir)
+    m.git_exec({"add", "."}, main_dir)
+    m.git_exec({"commit", "-m", "Add submodule"}, main_dir)
+
+    fetch("git_optout_opts", { git = { url = main_dir, branch = "main" } }, { submodules = false })
+
+    local clone_dir = path.join(CACHE_DIR, "git_optout_opts")
+    test.isfalse(os.isfile(path.join(clone_dir, "sub_module", "sub_file.txt")))
+end
+
+function suite.submoduleOptOutViaSourceGit()
+    local sub_dir = path.join(TEST_DIR, "origin_sub_opt2")
+    make_git_repo(sub_dir, "main")
+    write_file(path.join(sub_dir, "sub_file.txt"), "submodule content")
+    m.git_exec({"add", "."}, sub_dir)
+    m.git_exec({"commit", "-m", "Sub initial"}, sub_dir)
+
+    local main_dir = path.join(TEST_DIR, "origin_main_opt2")
+    make_git_repo(main_dir, "main")
+    m.git_exec({"-c", "protocol.file.allow=always", "submodule", "add", sub_dir, "sub_module"}, main_dir)
+    m.git_exec({"add", "."}, main_dir)
+    m.git_exec({"commit", "-m", "Add submodule"}, main_dir)
+
+    fetch("git_optout_src_git", { git = { url = main_dir, branch = "main", submodules = false } })
+
+    local clone_dir = path.join(CACHE_DIR, "git_optout_src_git")
+    test.isfalse(os.isfile(path.join(clone_dir, "sub_module", "sub_file.txt")))
+end
+
+function suite.submoduleOptOutViaSourceRoot()
+    local sub_dir = path.join(TEST_DIR, "origin_sub_opt3")
+    make_git_repo(sub_dir, "main")
+    write_file(path.join(sub_dir, "sub_file.txt"), "submodule content")
+    m.git_exec({"add", "."}, sub_dir)
+    m.git_exec({"commit", "-m", "Sub initial"}, sub_dir)
+
+    local main_dir = path.join(TEST_DIR, "origin_main_opt3")
+    make_git_repo(main_dir, "main")
+    m.git_exec({"-c", "protocol.file.allow=always", "submodule", "add", sub_dir, "sub_module"}, main_dir)
+    m.git_exec({"add", "."}, main_dir)
+    m.git_exec({"commit", "-m", "Add submodule"}, main_dir)
+
+    fetch("git_optout_src_root", { git = main_dir, submodules = false })
+
+    local clone_dir = path.join(CACHE_DIR, "git_optout_src_root")
+    test.isfalse(os.isfile(path.join(clone_dir, "sub_module", "sub_file.txt")))
+end
+
+function suite.noGitmodulesRepoZeroOverhead()
+    local origin_dir = path.join(TEST_DIR, "origin_no_gitmodules")
+    make_git_repo(origin_dir, "main")
+
+    fetch("git_no_submodules", { git = origin_dir })
+
+    local clone_dir = path.join(CACHE_DIR, "git_no_submodules")
+    test.isfalse(os.isfile(path.join(clone_dir, ".gitmodules")))
+    local ok, err = m.sync_git_submodules(clone_dir, {}, { git = origin_dir })
+    test.istrue(ok)
+    test.isnil(err)
+end
+
+function suite.submoduleMismatchThrowsError()
+    local origin_dir = path.join(TEST_DIR, "origin_mismatch")
+    make_git_repo(origin_dir, "main")
+
+    fetch("git_mismatch_dep", { git = origin_dir, submodules = false })
+
+    local ok, err = pcall(function()
+        fetch("git_mismatch_dep", { git = origin_dir, submodules = true })
+    end)
+
+    test.isfalse(ok)
+    test.isnotnil(err:find("already been fetched from a different source", 1, true))
+end

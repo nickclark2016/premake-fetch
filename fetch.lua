@@ -204,29 +204,74 @@ end
 m.git_quote_arg = git_quote_arg
 m.git_exec = git_exec
 
-local function update_submodules_if_present(target_dir, opts)
-    local gitmodules_path = path.join(target_dir, ".gitmodules")
-    if os.isfile(gitmodules_path) then
-        local ok, err = git_exec({"-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"}, target_dir, opts)
-        if not ok then
-            p.warnOnce("fetch-submodule-" .. target_dir, "Failed to update git submodules in '%s':\n%s", target_dir, err)
-        end
+local function is_submodules_enabled(options, source)
+    if options and options.submodules ~= nil then
+        return options.submodules ~= false
     end
+    if source and source.git and type(source.git) == "table" and source.git.submodules ~= nil then
+        return source.git.submodules ~= false
+    end
+    if source and source.submodules ~= nil then
+        return source.submodules ~= false
+    end
+    return true
 end
 
-local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_clone, opts)
+local function sync_git_submodules(target_dir, options, source)
+    -- Check if submodules are disabled by user
+    if not is_submodules_enabled(options, source) then
+        return true, nil
+    end
+
+    -- Check if repository contains .gitmodules
+    local gitmodules_file = path.join(target_dir, ".gitmodules")
+    if not os.isfile(gitmodules_file) then
+        return true, nil
+    end
+
+    -- Run shallow recursive submodule update
+    local ok, err_msg = git_exec({
+        "-c", "protocol.file.allow=always",
+        "submodule", "update",
+        "--init",
+        "--recursive",
+        "--depth", "1"
+    }, target_dir, options)
+
+    if not ok then
+        -- Fallback without --depth if remote server doesn't support shallow submodule fetch
+        local fallback_ok, fallback_err = git_exec({
+            "-c", "protocol.file.allow=always",
+            "submodule", "update",
+            "--init",
+            "--recursive"
+        }, target_dir, options)
+
+        if not fallback_ok then
+            return false, "Failed to synchronize git submodules in " .. target_dir .. ":\n" .. fallback_err
+        end
+    end
+
+    return true, nil
+end
+
+local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_clone, opts, source)
     if needs_clone then
-        local clone_args
+        local sub_enabled = is_submodules_enabled(opts, source)
+        local clone_args = {"-c", "protocol.file.allow=always", "clone", "--depth", "1"}
         if branch_name then
-            clone_args = {"-c", "protocol.file.allow=always", "clone", "--depth", "1", "--branch", branch_name, remote_url, target_dir, "--recursive"}
-        else
-            clone_args = {"-c", "protocol.file.allow=always", "clone", "--depth", "1", remote_url, target_dir, "--recursive"}
+            table.insert(clone_args, "--branch")
+            table.insert(clone_args, branch_name)
+        end
+        table.insert(clone_args, remote_url)
+        table.insert(clone_args, target_dir)
+        if sub_enabled then
+            table.insert(clone_args, "--recursive")
         end
         local clone_ok, clone_err = git_exec(clone_args, nil, opts)
         if not clone_ok then
             return false, "Failed to clone git repository '" .. name .. "':\n" .. clone_err
         end
-        update_submodules_if_present(target_dir, opts)
         return true, nil
     end
 
@@ -275,8 +320,6 @@ local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_
             if not checkout_ok then
                 return false, "Failed to checkout branch " .. tostring(effective_branch or "FETCH_HEAD") .. " for '" .. name .. "':\n" .. checkout_err
             end
-
-            update_submodules_if_present(target_dir, opts)
         else
             -- Check if we are on the expected branch
             if effective_branch and effective_branch ~= "HEAD" then
@@ -304,14 +347,17 @@ local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_
     end
 end
 
-local function sync_git_tag(name, target_dir, tag_name, remote_url, needs_clone, opts)
+local function sync_git_tag(name, target_dir, tag_name, remote_url, needs_clone, opts, source)
     if needs_clone then
-        local clone_args = {"-c", "protocol.file.allow=always", "clone", "--depth", "1", "--branch", tag_name, remote_url, target_dir, "--recursive"}
+        local sub_enabled = is_submodules_enabled(opts, source)
+        local clone_args = {"-c", "protocol.file.allow=always", "clone", "--depth", "1", "--branch", tag_name, remote_url, target_dir}
+        if sub_enabled then
+            table.insert(clone_args, "--recursive")
+        end
         local clone_ok, clone_err = git_exec(clone_args, nil, opts)
         if not clone_ok then
             return false, "Failed to clone git tag '" .. tag_name .. "' for '" .. name .. "':\n" .. clone_err
         end
-        update_submodules_if_present(target_dir, opts)
         return true, nil
     end
 
@@ -334,7 +380,6 @@ local function sync_git_tag(name, target_dir, tag_name, remote_url, needs_clone,
             if not co_ok then
                 return false, "Failed to checkout local tag '" .. tag_name .. "' for '" .. name .. "':\n" .. co_err
             end
-            update_submodules_if_present(target_dir, opts)
         end
         return true, nil
     else
@@ -354,14 +399,17 @@ local function sync_git_tag(name, target_dir, tag_name, remote_url, needs_clone,
         if not co_ok then
             return false, "Failed to checkout git tag '" .. tag_name .. "' for '" .. name .. "':\n" .. co_err
         end
-        update_submodules_if_present(target_dir, opts)
         return true, nil
     end
 end
 
-local function sync_git_commit(name, target_dir, commit_sha, remote_url, needs_clone, opts)
+local function sync_git_commit(name, target_dir, commit_sha, remote_url, needs_clone, opts, source)
     if needs_clone then
-        local clone_args = {"-c", "protocol.file.allow=always", "clone", remote_url, target_dir, "--recursive"}
+        local sub_enabled = is_submodules_enabled(opts, source)
+        local clone_args = {"-c", "protocol.file.allow=always", "clone", remote_url, target_dir}
+        if sub_enabled then
+            table.insert(clone_args, "--recursive")
+        end
         local clone_ok, clone_err = git_exec(clone_args, nil, opts)
         if not clone_ok then
             return false, "Failed to clone repository for commit pinning '" .. name .. "':\n" .. clone_err
@@ -370,7 +418,6 @@ local function sync_git_commit(name, target_dir, commit_sha, remote_url, needs_c
         if not co_ok then
             return false, "Failed to checkout commit " .. commit_sha .. " for '" .. name .. "':\n" .. co_err
         end
-        update_submodules_if_present(target_dir, opts)
         return true, nil
     end
 
@@ -389,7 +436,6 @@ local function sync_git_commit(name, target_dir, commit_sha, remote_url, needs_c
             if not co_ok then
                 return false, "Failed to checkout commit " .. commit_sha .. " for '" .. name .. "':\n" .. co_err
             end
-            update_submodules_if_present(target_dir, opts)
         end
         return true, nil
     else
@@ -402,7 +448,6 @@ local function sync_git_commit(name, target_dir, commit_sha, remote_url, needs_c
         if not co_ok then
             return false, "Failed to checkout commit " .. commit_sha .. " for '" .. name .. "':\n" .. co_err
         end
-        update_submodules_if_present(target_dir, opts)
         return true, nil
     end
 end
@@ -488,15 +533,20 @@ local function fetch_git_source(name, source, options, target_dir)
 
     local ok, err
     if git_info.tag ~= nil then
-        ok, err = sync_git_tag(name, target_dir, git_info.tag, remote_url, needs_clone, options)
+        ok, err = sync_git_tag(name, target_dir, git_info.tag, remote_url, needs_clone, options, source)
     elseif git_info.commit ~= nil then
-        ok, err = sync_git_commit(name, target_dir, git_info.commit, remote_url, needs_clone, options)
+        ok, err = sync_git_commit(name, target_dir, git_info.commit, remote_url, needs_clone, options, source)
     else
-        ok, err = sync_git_branch(name, target_dir, git_info.branch, remote_url, needs_clone, options)
+        ok, err = sync_git_branch(name, target_dir, git_info.branch, remote_url, needs_clone, options, source)
     end
 
     if not ok then
         return false, err
+    end
+
+    local sub_ok, sub_err = sync_git_submodules(target_dir, options, source)
+    if not sub_ok then
+        return false, sub_err
     end
 
     local script_name = options and options.script or "premake5.lua"
@@ -507,6 +557,7 @@ end
 m.sync_git_branch = sync_git_branch
 m.sync_git_tag = sync_git_tag
 m.sync_git_commit = sync_git_commit
+m.sync_git_submodules = sync_git_submodules
 m.fetch_git_source = fetch_git_source
 
 local function fetch_path_source(name, source, options, target_dir, caller_dir)
@@ -620,13 +671,15 @@ local function normalize_source(source, options, caller_dir)
         end
         local url = normalize_url(git_info.url)
         local script_name = options and options.script or "premake5.lua"
+        local submodules_enabled = is_submodules_enabled(options, source)
         return {
             type = "git",
             url = url,
             branch = git_info.branch,
             tag = git_info.tag,
             commit = git_info.commit,
-            script = script_name
+            script = script_name,
+            submodules = submodules_enabled
         }
     elseif src_type == "url" then
         return {
@@ -648,7 +701,8 @@ local function sources_equal(s1, s2)
                s1.branch == s2.branch and
                s1.tag == s2.tag and
                s1.commit == s2.commit and
-               s1.script == s2.script
+               s1.script == s2.script and
+               s1.submodules == s2.submodules
     elseif s1.type == "url" then
         return s1.url == s2.url
     end
