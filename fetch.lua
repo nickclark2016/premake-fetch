@@ -110,28 +110,105 @@ local determine_source_type = function(source)
 end
 
 --
--- Redirect command output to null
--- 
--- @param command Command to redirect
--- @return Command with output redirected to null
+-- Safely quote command-line arguments for the host shell
 --
-local function redirect_command(command)
-    if os.shell() == "cmd" then
-        return command .. " > NUL 2>&1"
-    elseif os.shell() == "posix" then
-        return command .. " > /dev/null 2>&1"
+local function git_quote_arg(arg)
+    if type(arg) ~= "string" then
+        arg = tostring(arg)
+    end
+
+    if arg == "" then
+        return '""'
+    end
+
+    -- If no special characters or spaces, return as-is
+    if not arg:find('[%s"\'`$&|<>;()^%%]') then
+        return arg
+    end
+
+    if os.ishost("windows") then
+        -- Escape internal double quotes and wrap in quotes
+        local escaped = arg:gsub('(\\*)"', '%1%1\\"')
+        escaped = escaped:gsub('(\\+)$', '%1%1')
+        return '"' .. escaped .. '"'
     else
-        -- Unsupported shell type
-        p.warnOnce("fetch-shell-type-unsupported", "Unsupported shell type: %s", os.shell())
-        return command
+        -- POSIX single quote wrapping
+        local escaped = arg:gsub("'", "'\\''")
+        return "'" .. escaped .. "'"
     end
 end
 
+--
+-- Execute a git command, capturing combined output and evaluating exit status
+--
+local function git_exec(args, cwd, opts)
+    opts = opts or {}
+    local quoted_args = {}
+    for _, a in ipairs(args) do
+        table.insert(quoted_args, git_quote_arg(a))
+    end
+
+    local cmd_str = "git " .. table.concat(quoted_args, " ")
+    if cwd and cwd ~= "" then
+        cmd_str = "git -C " .. git_quote_arg(cwd) .. " " .. table.concat(quoted_args, " ")
+    end
+
+    local is_verbose = (_OPTIONS and _OPTIONS["verbose"]) or opts.verbose
+
+    if is_verbose then
+        if p.info then
+            p.info("[git] %s", cmd_str)
+        else
+            print("[git] " .. cmd_str)
+        end
+    end
+
+    -- Single-pass execution capturing stdout + stderr with sentinel status check
+    local exec_cmd = "(" .. cmd_str .. ") 2>&1 && echo __PREMAKE_GIT_SUCCESS__ || echo __PREMAKE_GIT_FAIL__"
+
+    local pipe = io.popen(exec_cmd)
+    local raw_output = ""
+    if pipe then
+        raw_output = pipe:read("*a") or ""
+        pipe:close()
+    end
+
+    local success = raw_output:find("__PREMAKE_GIT_SUCCESS__", 1, true) ~= nil
+
+    -- Clean out sentinel and normalize output
+    local clean_output = raw_output
+    clean_output = clean_output:gsub("\r\n__PREMAKE_GIT_SUCCESS__%s*$", "")
+    clean_output = clean_output:gsub("\n__PREMAKE_GIT_SUCCESS__%s*$", "")
+    clean_output = clean_output:gsub("__PREMAKE_GIT_SUCCESS__%s*$", "")
+    clean_output = clean_output:gsub("\r\n__PREMAKE_GIT_FAIL__%s*$", "")
+    clean_output = clean_output:gsub("\n__PREMAKE_GIT_FAIL__%s*$", "")
+    clean_output = clean_output:gsub("__PREMAKE_GIT_FAIL__%s*$", "")
+    clean_output = clean_output:match("^%s*(.-)%s*$") or ""
+
+    if is_verbose and clean_output ~= "" then
+        if p.info then
+            p.info("%s", clean_output)
+        else
+            print(clean_output)
+        end
+    end
+
+    if not success then
+        local err_msg = string.format("Git command failed:\n  Command: %s\n  Output:\n%s", cmd_str, clean_output ~= "" and clean_output or "(no output)")
+        return false, err_msg, clean_output
+    end
+
+    return true, clean_output, clean_output
+end
+
+m.git_quote_arg = git_quote_arg
+m.git_exec = git_exec
+
 local function fetch_git_source(name, source, options, target_dir)
     -- Check if git is available
-    local git_available = os.execute(redirect_command("git --version"))
-    if not git_available then
-        return false, "Git is not available on this system"
+    local git_ok, git_ver_or_err = git_exec({"--version"})
+    if not git_ok then
+        return false, "Git is not available on this system:\n" .. git_ver_or_err
     end
 
     local parent_dir = path.getdirectory(target_dir)
@@ -148,9 +225,8 @@ local function fetch_git_source(name, source, options, target_dir)
 
     if has_git_repo then
         -- Check if it's the desired repository by checking the remote URL
-        local remote_url_command = string.format('git -C "%s" config --get remote.origin.url', target_dir)
-        local remote_url_handle = os.outputof(remote_url_command)
-        local remote_url = remote_url_handle and remote_url_handle:match("^%s*(.-)%s*$") or ""
+        local remote_ok, remote_url = git_exec({"config", "--get", "remote.origin.url"}, target_dir)
+        remote_url = remote_ok and remote_url or ""
 
         local function normalize_url(url)
             url = url:match("^%s*(.-)%s*$") or ""
@@ -195,94 +271,80 @@ local function fetch_git_source(name, source, options, target_dir)
     end
 
     if is_branch_checkout then
+        local ref = source.git.branch or source.git.tag
         if needs_clone then
-            local ref = source.git.branch or source.git.tag
-            local clone_command = string.format('git clone --depth 1 --branch "%s" "%s" "%s" --recursive', ref, source.git.url, target_dir)
-            local clone_success = os.execute(redirect_command(clone_command))
-            if not clone_success then
-                return false, "Failed to clone git repository with ref " .. ref
+            local clone_ok, clone_err = git_exec({"clone", "--depth", "1", "--branch", ref, source.git.url, target_dir, "--recursive"})
+            if not clone_ok then
+                return false, "Failed to clone git repository with ref " .. ref .. ":\n" .. clone_err
             end
         else
             -- If the repository already exists and is the correct one, ensure we're on the correct branch/tag
-            local desired_ref = source.git.branch or source.git.tag
-
-            -- Compare SHAs instead of tag/commit, since in a detached HEAD state, rev-parse HEAD produces "HEAD"
-            -- instead of the actual tag or commit.
-
             -- Get current HEAD commit SHA
-            local current_sha_handle = os.outputof(string.format('git -C "%s" rev-parse HEAD', target_dir))
-            local current_sha = current_sha_handle and current_sha_handle:match("^%s*(.-)%s*$") or ""
+            local cur_ok, current_sha = git_exec({"rev-parse", "HEAD"}, target_dir)
+            current_sha = cur_ok and current_sha or ""
 
             -- Dereference desired_ref (branch or annotated tag) to its target commit SHA
-            local desired_sha_cmd = string.format('git -C "%s" rev-parse --verify "%s^{commit}"', target_dir, desired_ref)
-            local desired_sha_handle = os.outputof(desired_sha_cmd)
-            local desired_sha = desired_sha_handle and desired_sha_handle:match("^%s*(.-)%s*$") or ""
+            local des_ok, desired_sha = git_exec({"rev-parse", "--verify", ref .. "^{commit}"}, target_dir)
+            desired_sha = des_ok and desired_sha or ""
 
-            if current_sha == "" or desired_sha == "" or current_sha ~= desired_sha then
+            if not cur_ok or not des_ok or current_sha == "" or desired_sha == "" or current_sha ~= desired_sha then
                 -- Fetch tags and remote refs in case the desired ref is missing or updated
-                local fetch_command = string.format('git -C "%s" fetch --tags', target_dir)
-                local fetch_success = os.execute(redirect_command(fetch_command))
-                if not fetch_success then
-                    return false, "Failed to fetch git tags for repository"
+                local fetch_ok, fetch_err = git_exec({"fetch", "--tags"}, target_dir)
+                if not fetch_ok then
+                    return false, "Failed to fetch git tags for repository:\n" .. fetch_err
                 end
 
                 -- Re-verify desired ref SHA after fetching
-                desired_sha_handle = os.outputof(desired_sha_cmd)
-                desired_sha = desired_sha_handle and desired_sha_handle:match("^%s*(.-)%s*$") or ""
+                local redes_ok, redes_sha = git_exec({"rev-parse", "--verify", ref .. "^{commit}"}, target_dir)
+                desired_sha = redes_ok and redes_sha or ""
 
                 if current_sha ~= desired_sha then
-                    local checkout_command = string.format('git -C "%s" checkout "%s"', target_dir, desired_ref)
-                    local checkout_success = os.execute(redirect_command(checkout_command))
-                    if not checkout_success then
-                        return false, "Failed to checkout git ref " .. desired_ref
+                    local checkout_ok, checkout_err = git_exec({"checkout", ref}, target_dir)
+                    if not checkout_ok then
+                        return false, "Failed to checkout git ref " .. ref .. ":\n" .. checkout_err
                     end
                 end
             end
         end
-
 
         local script_name = options and options.script or "premake5.lua"
         local script_file = path.join(target_dir, script_name)
         return true, script_file
     else
         if needs_clone then
-            local clone_command
+            local clone_args
             if source.git.commit ~= nil then
-                clone_command = string.format('git clone "%s" "%s" --recursive', source.git.url, target_dir)
+                clone_args = {"clone", source.git.url, target_dir, "--recursive"}
             else
-                clone_command = string.format('git clone --depth 1 "%s" "%s" --recursive', source.git.url, target_dir)
+                clone_args = {"clone", "--depth", "1", source.git.url, target_dir, "--recursive"}
             end
-            local clone_success = os.execute(redirect_command(clone_command))
-            if not clone_success then
-                return false, "Failed to clone git repository"
+            local clone_ok, clone_err = git_exec(clone_args)
+            if not clone_ok then
+                return false, "Failed to clone git repository:\n" .. clone_err
             end
         end
 
         local has_commit = source.git.commit ~= nil
         if has_commit then
-            local current_commit_command = string.format('git -C "%s" rev-parse HEAD', target_dir)
-            local current_commit_handle = os.outputof(current_commit_command)
-            local current_commit = current_commit_handle and current_commit_handle:match("^%s*(.-)%s*$") or ""
+            local cur_ok, current_commit = git_exec({"rev-parse", "HEAD"}, target_dir)
+            current_commit = cur_ok and current_commit or ""
             if current_commit ~= source.git.commit then
                 -- Fetch the specific commit if it's not already present
-                local fetch_command = string.format('git -C "%s" fetch origin "%s"', target_dir, source.git.commit)
-                local fetch_success = os.execute(redirect_command(fetch_command))
-                if not fetch_success then
-                    return false, "Failed to fetch git commit " .. source.git.commit
+                local fetch_ok, fetch_err = git_exec({"fetch", "origin", source.git.commit}, target_dir)
+                if not fetch_ok then
+                    return false, "Failed to fetch git commit " .. source.git.commit .. ":\n" .. fetch_err
                 end
 
-                local checkout_command = string.format('git -C "%s" checkout "%s"', target_dir, source.git.commit)
-                local checkout_success = os.execute(redirect_command(checkout_command))
-                if not checkout_success then
-                    return false, "Failed to checkout git commit " .. source.git.commit
+                local checkout_ok, checkout_err = git_exec({"checkout", source.git.commit}, target_dir)
+                if not checkout_ok then
+                    return false, "Failed to checkout git commit " .. source.git.commit .. ":\n" .. checkout_err
                 end
             end
         else
             -- If no specific commit is specified, ensure we're on the latest commit of the default branch
-            local pull_command = string.format('git -C "%s" pull', target_dir)
-            local pull_success = os.execute(redirect_command(pull_command))
-            if not pull_success then
-                return false, "Failed to pull latest changes from git repository"
+            local pull_ok, pull_err = git_exec({"pull"}, target_dir)
+            if not pull_ok then
+                return false, "Failed to pull latest changes from git repository:\n" .. pull_err
             end
         end
 
