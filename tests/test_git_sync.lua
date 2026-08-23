@@ -20,7 +20,7 @@ local function write_file(filepath, content)
 end
 
 local function make_git_repo(repo_dir, branch_name)
-    m.safe_rmdir(repo_dir)
+    m.force_rmdir(repo_dir)
     os.mkdir(repo_dir)
     m.git_exec({"init", "-b", branch_name or "main"}, repo_dir)
     m.git_exec({"config", "user.name", "Test Runner"}, repo_dir)
@@ -35,9 +35,9 @@ end
 function suite.setup()
     m.reset()
     io._includedFiles = {}
-    m.safe_rmdir(TEST_DIR)
+    m.force_rmdir(TEST_DIR)
     os.mkdir(TEST_DIR)
-    m.safe_rmdir(CACHE_DIR)
+    m.force_rmdir(CACHE_DIR)
     os.mkdir(CACHE_DIR)
 
     workspace "MyWorkspace"
@@ -47,8 +47,8 @@ end
 
 function suite.teardown()
     m.reset()
-    m.safe_rmdir(TEST_DIR)
-    m.safe_rmdir(CACHE_DIR)
+    m.force_rmdir(TEST_DIR)
+    m.force_rmdir(CACHE_DIR)
 end
 
 function suite.freshCloneBranch()
@@ -114,7 +114,7 @@ function suite.branchOfflineFallbackWithCachedRepo()
     fetch("git_offline_dep", { git = { url = origin_dir, branch = "main" } })
 
     -- 2. Remove origin directory to simulate offline / network unreachable
-    m.safe_rmdir(origin_dir)
+    m.force_rmdir(origin_dir)
 
     -- 3. Reset in-memory fetch registry and fetch again
     m.reset()
@@ -166,7 +166,7 @@ function suite.tagPinningReusesLocalTagWithoutNetwork()
     test.isequal(init_sha, cur_sha)
 
     -- 2. Remove origin directory to simulate offline / network unreachable
-    m.safe_rmdir(origin_dir)
+    m.force_rmdir(origin_dir)
 
     -- 3. Reset in-memory fetch registry and fetch again with local tag
     m.reset()
@@ -192,7 +192,7 @@ function suite.commitPinningReusesLocalCommitWithoutNetwork()
     test.isequal(init_sha, cur_sha)
 
     -- 2. Remove origin directory to simulate offline / network unreachable
-    m.safe_rmdir(origin_dir)
+    m.force_rmdir(origin_dir)
 
     -- 3. Reset in-memory fetch registry and fetch again with local commit
     m.reset()

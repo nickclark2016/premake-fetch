@@ -11,5 +11,6 @@ return {
     "test_block_shielding.lua",
     "test_config_mapping.lua",
     "test_git_exec.lua",
-    "test_git_sync.lua"
+    "test_git_sync.lua",
+    "test_git_provider.lua"
 }

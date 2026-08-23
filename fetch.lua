@@ -352,7 +352,7 @@ end
 local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_clone, opts, source)
     if needs_clone then
         local sub_enabled = is_submodules_enabled(opts, source)
-        local clone_args = {"-c", "protocol.file.allow=always", "clone", "--no-local", "--depth", "1"}
+        local clone_args = {"-c", "protocol.file.allow=always", "clone", "-c", "protocol.file.allow=always", "--no-local", "--depth", "1"}
         if branch_name then
             table.insert(clone_args, "--branch")
             table.insert(clone_args, branch_name)
@@ -445,7 +445,7 @@ end
 local function sync_git_tag(name, target_dir, tag_name, remote_url, needs_clone, opts, source)
     if needs_clone then
         local sub_enabled = is_submodules_enabled(opts, source)
-        local clone_args = {"-c", "protocol.file.allow=always", "clone", "--no-local", "--depth", "1", "--branch", tag_name, remote_url, target_dir}
+        local clone_args = {"-c", "protocol.file.allow=always", "clone", "-c", "protocol.file.allow=always", "--no-local", "--depth", "1", "--branch", tag_name, remote_url, target_dir}
         if sub_enabled then
             table.insert(clone_args, "--recursive")
         end
@@ -462,7 +462,7 @@ end
 local function sync_git_commit(name, target_dir, commit_sha, remote_url, needs_clone, opts, source)
     if needs_clone then
         local sub_enabled = is_submodules_enabled(opts, source)
-        local clone_args = {"-c", "protocol.file.allow=always", "clone", remote_url, target_dir}
+        local clone_args = {"-c", "protocol.file.allow=always", "clone", "-c", "protocol.file.allow=always", remote_url, target_dir}
         if sub_enabled then
             table.insert(clone_args, "--recursive")
         end
@@ -486,26 +486,38 @@ local function normalize_url(url)
     return url:lower()
 end
 
-local function safe_rmdir(dir_path)
-    if not dir_path or not os.isdir(dir_path) then
+local function force_rmdir(dir_path)
+    if not dir_path or (not os.isdir(dir_path) and not os.isfile(dir_path)) then
         return true
     end
-    if os.ishost("windows") then
-        local win_path = dir_path:gsub("/", "\\")
-        os.execute('rd /s /q "' .. win_path .. '" >nul 2>nul')
-        if not os.isdir(dir_path) then
-            return true
-        end
-    else
-        os.execute('rm -rf "' .. dir_path .. '" >/dev/null 2>&1')
-        if not os.isdir(dir_path) then
-            return true
-        end
+
+    -- Attempt 1: Standard Premake rmdir
+    local ok, err = os.rmdir(dir_path)
+    if ok or not os.isdir(dir_path) then
+        return true
     end
-    return os.rmdir(dir_path)
+
+    -- Attempt 2: Platform-specific force removal
+    if os.ishost("windows") then
+        local win_path = path.translate(dir_path, "\\")
+        -- Strip read-only, hidden, and system attributes from all files, subdirectories, and .git folders
+        os.execute(string.format('attrib -r -s -h "%s\\.git" /s /d > NUL 2>&1', win_path))
+        os.execute(string.format('attrib -r -s -h "%s\\*.*" /s /d > NUL 2>&1', win_path))
+        os.execute(string.format('attrib -r -s -h "%s" > NUL 2>&1', win_path))
+        -- Force remove directory tree
+        os.execute(string.format('cmd /c rmdir /s /q "%s" > NUL 2>&1', win_path))
+    else
+        os.execute(string.format('rm -rf "%s" > /dev/null 2>&1', dir_path))
+    end
+
+    if os.isdir(dir_path) then
+        return false, "Failed to remove locked directory: " .. dir_path
+    end
+
+    return true
 end
 
-m.safe_rmdir = safe_rmdir
+m.force_rmdir = force_rmdir
 
 local function fetch_git_source(name, source, options, target_dir)
     -- Check if git is available
@@ -538,7 +550,7 @@ local function fetch_git_source(name, source, options, target_dir)
         if normalize_url(cur_remote_url) ~= normalize_url(remote_url) then
             -- Remote changed; clean out target directory for fresh clone
             if os.isdir(target_dir) then
-                local ok, err = safe_rmdir(target_dir)
+                local ok, err = force_rmdir(target_dir)
                 if not ok then
                     p.error("Failed to clean directory for fresh clone: " .. target_dir)
                 end
@@ -547,7 +559,7 @@ local function fetch_git_source(name, source, options, target_dir)
         end
     else
         if os.isdir(target_dir) then
-            local ok, err = safe_rmdir(target_dir)
+            local ok, err = force_rmdir(target_dir)
             if not ok then
                 p.error("Failed to clean directory: " .. target_dir)
             end
