@@ -5,6 +5,7 @@ return {
     "test_api_signatures.lua",
     "test_sandbox.lua",
     "test_overrides.lua",
+    "test_grouping.lua",
     "test_field_stripping.lua",
     "test_lifting_patterns.lua",
     "test_block_shielding.lua"

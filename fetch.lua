@@ -536,11 +536,55 @@ local function lift_workspace_usages(source_wks, target_wks)
     end
 end
 
-local function apply_project_overrides(prj, options, dep_name, host_workspace)
+local function normalize_group_path(...)
+    local parts = {}
+    local n = select("#", ...)
+    for i = 1, n do
+        local part = select(i, ...)
+        if type(part) == "string" and part:match("%S") and part ~= "*" then
+            local cleaned = part:match("^%s*/*(.-)/*%s*$")
+            if cleaned and cleaned ~= "" and cleaned ~= "*" then
+                local subparts = {}
+                for subpart in cleaned:gmatch("[^/]+") do
+                    local trimmed = subpart:match("^%s*(.-)%s*$")
+                    if trimmed and trimmed ~= "" and trimmed ~= "*" then
+                        table.insert(subparts, trimmed)
+                    end
+                end
+                if #subparts > 0 then
+                    table.insert(parts, table.concat(subparts, "/"))
+                end
+            end
+        end
+    end
+    if #parts == 0 then return nil end
+    return table.concat(parts, "/")
+end
+
+local function apply_project_group(prj, options, ambient_host_group)
+    local override_group = options and options.group
+    local internal_group = prj._internal_group or prj.group
+
+    if override_group == false then
+        -- Explicitly opt-out of grouping
+        prj.group = internal_group or ""
+        return
+    end
+
+    local composed_group = normalize_group_path(ambient_host_group, override_group, internal_group)
+    prj.group = composed_group or ""
+end
+
+local function apply_project_overrides(prj, options, dep_name, host_workspace, ambient_group)
     -- 0. Mark project as fetched
     prj._is_fetched = true
     prj._fetch_options = options
     prj._noinherit = true
+
+    -- Preserve original internal group before overriding
+    if prj._internal_group == nil then
+        prj._internal_group = (prj.group ~= "" and prj.group ~= nil) and prj.group or nil
+    end
 
     -- 1. Tag project
     local current_tags = prj.tags or {}
@@ -558,9 +602,7 @@ local function apply_project_overrides(prj, options, dep_name, host_workspace)
     prj.tags = tags_list
 
     -- 2. Apply Solution Folder / Group
-    if options and options.group then
-        prj.group = options.group
-    end
+    apply_project_group(prj, options, ambient_group)
 
     -- 3. Apply Declarative Warnings
     if options and options.warnings then
@@ -579,6 +621,10 @@ local function apply_project_overrides(prj, options, dep_name, host_workspace)
 end
 
 local function sandboxed_include(name, script_file, dep_dir, options, host_workspace)
+    -- Capture ambient host group before sandbox execution
+    local ambient_group_obj = p.api.scope.group
+    local ambient_group = (ambient_group_obj and ambient_group_obj.name) or (type(ambient_group_obj) == "string" and ambient_group_obj) or nil
+
     -- Determine what the existing workspaces, projects, and usages are
     local existing_workspaces = {}
     for wks in p.global.eachWorkspace() do
@@ -604,12 +650,16 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
     _G._SCRIPT = script_file
     _G._SCRIPT_DIR = dep_dir
 
+    -- Temporarily clear active group scope during sandbox execution so dependency projects only capture explicitly declared internal groups
+    p.api.scope.group = nil
+
     local result, err = run_script_in_env(script_file, env)
 
     _G._SCRIPT_DIR = prev_global_dir
     _G._SCRIPT = prev_global_script
 
     if err then
+        p.api.scope.group = ambient_group_obj
         error("Error executing dependency script '" .. script_file .. "': " .. tostring(err), 2)
     end
 
@@ -662,7 +712,7 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
 
     -- Step 3: Apply overrides (Approach 1) to all affected projects
     for _, prj in ipairs(lifted_projects) do
-        apply_project_overrides(prj, options, name, host_workspace)
+        apply_project_overrides(prj, options, name, host_workspace, ambient_group)
     end
 
     -- Step 4: Remove the new workspace(s) from the global list of workspaces
@@ -678,8 +728,9 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
         global_workspaces[wks.name] = nil
     end
 
-    -- Step 5: Reactivate the original container
+    -- Step 5: Reactivate the original container and restore host group scope
     p.api._setContainer(host_workspace.class, host_workspace.name)
+    p.api.scope.group = ambient_group_obj
 
     local script_exports = env.exports or exports
     local final_exports = finalize_exports(name, script_exports, result)
