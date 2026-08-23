@@ -575,6 +575,124 @@ local function apply_project_group(prj, options, ambient_host_group)
     prj.group = composed_group or ""
 end
 
+local function remap_filter_string(expr, map_table, prefix)
+    if not map_table or type(expr) ~= "string" then
+        return expr
+    end
+
+    local words = expr:explode(" or ")
+    local remapped_words = {}
+    local active_prefix = nil
+
+    for _, raw_word in ipairs(words) do
+        local word = raw_word
+        local not_prefix = ""
+        if word:startswith("not ") then
+            not_prefix = "not "
+            word = word:sub(5)
+        end
+
+        local colon_idx = word:find(":", 1, true)
+        local current_prefix = active_prefix
+        local value = word
+
+        if colon_idx then
+            current_prefix = word:sub(1, colon_idx - 1)
+            value = word:sub(colon_idx + 1)
+            active_prefix = current_prefix
+        end
+
+        if current_prefix and current_prefix:lower() == prefix:lower() then
+            local value_not = ""
+            if value:startswith("not ") then
+                value_not = "not "
+                value = value:sub(5)
+            end
+
+            local mapped_value = value
+            for host_val, dep_vals in pairs(map_table) do
+                local dep_list = (type(dep_vals) == "table") and dep_vals or { dep_vals }
+                local matched = false
+                for _, dep_val in ipairs(dep_list) do
+                    if type(dep_val) == "string" and dep_val:lower() == value:lower() then
+                        mapped_value = host_val
+                        matched = true
+                        break
+                    end
+                end
+                if matched then
+                    break
+                end
+            end
+
+            if colon_idx then
+                table.insert(remapped_words, not_prefix .. current_prefix .. ":" .. value_not .. mapped_value)
+            else
+                table.insert(remapped_words, not_prefix .. value_not .. mapped_value)
+            end
+        else
+            table.insert(remapped_words, raw_word)
+        end
+    end
+
+    return table.concat(remapped_words, " or ")
+end
+
+local function remap_block_filters(block, config_map, platform_map)
+    if not block then return block end
+    if not config_map and not platform_map then return block end
+
+    local filter_list = block._filters or (block._criteria and block._criteria.terms)
+    if not filter_list or #filter_list == 0 then
+        return block
+    end
+
+    local new_filters = {}
+    local changed = false
+
+    for _, filter_expr in ipairs(filter_list) do
+        local expr = filter_expr
+        if config_map then
+            expr = remap_filter_string(expr, config_map, "configurations")
+        end
+        if platform_map then
+            expr = remap_filter_string(expr, platform_map, "platforms")
+        end
+        if expr ~= filter_expr then
+            changed = true
+        end
+        table.insert(new_filters, expr)
+    end
+
+    if changed or block._filters ~= nil then
+        block._filters = new_filters
+        local crit, err = p.criteria.new(new_filters)
+        if crit then
+            block._criteria = crit
+        end
+    end
+
+    return block
+end
+
+local function apply_matrix_mapping(prj, options)
+    local config_map = options and options.config_map
+    local platform_map = options and options.platform_map
+
+    if not config_map and not platform_map then
+        return
+    end
+
+    local blocks = prj.blocks or {}
+    for _, block in ipairs(blocks) do
+        remap_block_filters(block, config_map, platform_map)
+    end
+end
+
+m.remap_filter_string = remap_filter_string
+m.remap_block_filters = remap_block_filters
+m.apply_matrix_mapping = apply_matrix_mapping
+
 local function apply_project_overrides(prj, options, dep_name, host_workspace, ambient_group)
     -- 0. Mark project as fetched
     prj._is_fetched = true
@@ -610,7 +728,10 @@ local function apply_project_overrides(prj, options, dep_name, host_workspace, a
         warnings(options.warnings)
     end
 
-    -- 4. Execute Custom Config Callback
+    -- 4. Apply Configuration and Platform Remapping
+    apply_matrix_mapping(prj, options)
+
+    -- 5. Execute Custom Config Callback
     if options and type(options.config) == "function" then
         p.api.scope.current = prj
         options.config(prj)
@@ -933,9 +1054,17 @@ p.override(p.oven, "filterBlocks", function(base, container, context)
         return false
     end
 
+    local function is_global_block(blk)
+        local root = p.api and p.api.rootContainer and p.api.rootContainer()
+        if root and (blk._origin == root or blk._origin == p.api.scope.global) then
+            return true
+        end
+        return false
+    end
+
     for _, blk in ipairs(blocks) do
-        -- If the block originated from the project itself or inherited from the dependency workspace, keep it
-        if is_project_block(blk) or blk._inherited_from_wks then
+        -- If the block originated from the project itself, inherited from the dependency workspace, or is a Premake global system block, keep it
+        if is_project_block(blk) or blk._inherited_from_wks or is_global_block(blk) then
             table.insert(isolated_blocks, blk)
         else
             -- Block originated from host workspace: filter out build settings via reflection unless opted in

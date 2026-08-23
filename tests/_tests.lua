@@ -8,5 +8,6 @@ return {
     "test_grouping.lua",
     "test_field_stripping.lua",
     "test_lifting_patterns.lua",
-    "test_block_shielding.lua"
+    "test_block_shielding.lua",
+    "test_config_mapping.lua"
 }
