@@ -87,6 +87,7 @@ local function sanitize_inherited_workspace_block(block, prj)
 
     clean_block._origin = prj
     clean_block._inherited_from_wks = true
+    clean_block._is_fetched = true
     return clean_block
 end
 
@@ -520,7 +521,25 @@ local function create_sandbox_env(dep_name, dep_dir, script_file, options, host_
     return env, exports
 end
 
+local function lift_workspace_usages(source_wks, target_wks)
+    if not source_wks.usages then return end
+    target_wks.usages = target_wks.usages or {}
+
+    for _, usg in ipairs(source_wks.usages) do
+        table.insert(target_wks.usages, usg)
+        if target_wks.usages[usg.name] ~= nil then
+            p.warnOnce("fetch-usage-collision-" .. usg.name, "Workspace usage '%s' from '%s' collided with existing usage; host usage retained", usg.name, source_wks.name)
+        else
+            target_wks.usages[usg.name] = usg
+        end
+        usg.workspace = target_wks
+    end
+end
+
 local function apply_project_overrides(prj, options, dep_name, host_workspace)
+    -- 0. Mark project as fetched
+    prj._is_fetched = true
+
     -- 1. Tag project
     local current_tags = prj.tags or {}
     local tags_list = {}
@@ -558,7 +577,7 @@ local function apply_project_overrides(prj, options, dep_name, host_workspace)
 end
 
 local function sandboxed_include(name, script_file, dep_dir, options, host_workspace)
-    -- Determine what the existing workspaces and projects are
+    -- Determine what the existing workspaces, projects, and usages are
     local existing_workspaces = {}
     for wks in p.global.eachWorkspace() do
         existing_workspaces[wks.name] = wks
@@ -567,6 +586,13 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
     local existing_projects = {}
     for _, prj in ipairs(host_workspace.projects) do
         existing_projects[prj.name] = prj
+    end
+
+    local existing_usages = {}
+    if host_workspace.usages then
+        for _, usg in ipairs(host_workspace.usages) do
+            existing_usages[usg.name] = usg
+        end
     end
 
     local env, exports = create_sandbox_env(name, dep_dir, script_file, options, host_workspace)
@@ -597,9 +623,11 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
 
     local lifted_projects = {}
 
-    -- Step 1: Lift all projects from the new workspace into the host workspace
+    -- Step 1: Lift all projects and usages from the new workspace(s) into the host workspace
     for _, wks in pairs(new_workspaces) do
         verbosef("Lifting projects from workspace " .. wks.name .. " into workspace " .. host_workspace.name)
+
+        lift_workspace_usages(wks, host_workspace)
 
         local workspace_blocks = wks.blocks
 
