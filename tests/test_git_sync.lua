@@ -461,3 +461,215 @@ function suite.submoduleMismatchThrowsError()
     test.isfalse(ok)
     test.isnotnil(err:find("already been fetched from a different source", 1, true))
 end
+
+function suite.isShallowRepoDetection()
+    local origin_dir = path.join(TEST_DIR, "origin_shallow_detect")
+    make_git_repo(origin_dir, "main")
+    write_file(path.join(origin_dir, "file2.txt"), "hello")
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Second commit"}, origin_dir)
+
+    -- Full repo is not shallow
+    test.isfalse(m.is_shallow_repo(origin_dir))
+
+    -- Fetching branch creates a shallow clone
+    fetch("git_shallow_dep", { git = { url = origin_dir, branch = "main" } })
+    local clone_dir = path.join(CACHE_DIR, "git_shallow_dep")
+    test.istrue(m.is_shallow_repo(clone_dir))
+end
+
+function suite.tagToTagSwitchingShallow()
+    local origin_dir = path.join(TEST_DIR, "origin_tag_switch")
+    local sha1 = make_git_repo(origin_dir, "main")
+    write_file(path.join(origin_dir, "premake5.lua"), 'project "TagV1"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Release v1.0.0"}, origin_dir)
+    local _, tag1_sha = m.git_exec({"rev-parse", "HEAD"}, origin_dir)
+    tag1_sha = tag1_sha:match("^%s*(.-)%s*$")
+    m.git_exec({"tag", "v1.0.0"}, origin_dir)
+
+    write_file(path.join(origin_dir, "premake5.lua"), 'project "TagV2"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Release v2.0.0"}, origin_dir)
+    local _, tag2_sha = m.git_exec({"rev-parse", "HEAD"}, origin_dir)
+    tag2_sha = tag2_sha:match("^%s*(.-)%s*$")
+    m.git_exec({"tag", "v2.0.0"}, origin_dir)
+
+    -- 1. Initial fetch of tag v1.0.0
+    fetch("git_tag_switch_dep", { git = { url = origin_dir, tag = "v1.0.0" } })
+
+    local clone_dir = path.join(CACHE_DIR, "git_tag_switch_dep")
+    test.istrue(m.is_shallow_repo(clone_dir))
+    local _, cur_sha1 = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(tag1_sha, cur_sha1)
+
+    local wks1 = p.global.getWorkspace("MyWorkspace")
+    test.isnotnil(test.getproject(wks1, "TagV1"))
+
+    -- 2. Switch to tag v2.0.0
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspaceTag2"
+        configurations { "Debug", "Release" }
+
+    fetch("git_tag_switch_dep", { git = { url = origin_dir, tag = "v2.0.0" } })
+
+    local _, cur_sha2 = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(tag2_sha, cur_sha2)
+
+    local wks2 = p.global.getWorkspace("MyWorkspaceTag2")
+    test.isnotnil(test.getproject(wks2, "TagV2"))
+    test.isnil(test.getproject(wks2, "TagV1"))
+end
+
+function suite.commitSwitchingShallow()
+    local origin_dir = path.join(TEST_DIR, "origin_commit_switch")
+    make_git_repo(origin_dir, "main")
+    write_file(path.join(origin_dir, "premake5.lua"), 'project "CommitPrj1"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Commit 1"}, origin_dir)
+    local _, sha1 = m.git_exec({"rev-parse", "HEAD"}, origin_dir)
+    sha1 = sha1:match("^%s*(.-)%s*$")
+
+    write_file(path.join(origin_dir, "premake5.lua"), 'project "CommitPrj2"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Commit 2"}, origin_dir)
+    local _, sha2 = m.git_exec({"rev-parse", "HEAD"}, origin_dir)
+    sha2 = sha2:match("^%s*(.-)%s*$")
+
+    -- 1. Initial shallow fetch of main branch (which is on sha2)
+    fetch("git_commit_switch_dep", { git = { url = origin_dir, branch = "main" } })
+
+    local clone_dir = path.join(CACHE_DIR, "git_commit_switch_dep")
+    test.istrue(m.is_shallow_repo(clone_dir))
+
+    -- 2. Switch to sha1 (commit pinning on existing shallow clone)
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspaceCommitSwitch"
+        configurations { "Debug", "Release" }
+
+    fetch("git_commit_switch_dep", { git = { url = origin_dir, commit = sha1 } })
+
+    local _, cur_sha1 = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(sha1, cur_sha1)
+
+    local wks = p.global.getWorkspace("MyWorkspaceCommitSwitch")
+    test.isnotnil(test.getproject(wks, "CommitPrj1"))
+    test.isnil(test.getproject(wks, "CommitPrj2"))
+end
+
+function suite.branchToTagTransition()
+    local origin_dir = path.join(TEST_DIR, "origin_branch_to_tag")
+    make_git_repo(origin_dir, "main")
+    write_file(path.join(origin_dir, "premake5.lua"), 'project "BranchPrj"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Branch commit"}, origin_dir)
+
+    -- 1. Initial shallow clone on branch
+    fetch("git_b2t_dep", { git = { url = origin_dir, branch = "main" } })
+    local clone_dir = path.join(CACHE_DIR, "git_b2t_dep")
+    test.istrue(m.is_shallow_repo(clone_dir))
+
+    -- 2. Add tag on origin
+    write_file(path.join(origin_dir, "premake5.lua"), 'project "TaggedPrj"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Tag commit"}, origin_dir)
+    local _, tag_sha = m.git_exec({"rev-parse", "HEAD"}, origin_dir)
+    tag_sha = tag_sha:match("^%s*(.-)%s*$")
+    m.git_exec({"tag", "v3.0.0"}, origin_dir)
+
+    -- 3. Switch dependency config to tag
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspaceB2T"
+        configurations { "Debug", "Release" }
+
+    fetch("git_b2t_dep", { git = { url = origin_dir, tag = "v3.0.0" } })
+
+    local _, cur_sha = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(tag_sha, cur_sha)
+
+    local wks = p.global.getWorkspace("MyWorkspaceB2T")
+    test.isnotnil(test.getproject(wks, "TaggedPrj"))
+    test.isnil(test.getproject(wks, "BranchPrj"))
+end
+
+function suite.tagToBranchTransition()
+    local origin_dir = path.join(TEST_DIR, "origin_tag_to_branch")
+    make_git_repo(origin_dir, "main")
+    write_file(path.join(origin_dir, "premake5.lua"), 'project "TagPrj"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Tag commit"}, origin_dir)
+    m.git_exec({"tag", "v1.0.0"}, origin_dir)
+
+    -- 1. Initial shallow clone on tag
+    fetch("git_t2b_dep", { git = { url = origin_dir, tag = "v1.0.0" } })
+    local clone_dir = path.join(CACHE_DIR, "git_t2b_dep")
+    test.istrue(m.is_shallow_repo(clone_dir))
+
+    -- 2. Add new commit to main branch on origin
+    write_file(path.join(origin_dir, "premake5.lua"), 'project "MainPrj"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Main new commit"}, origin_dir)
+    local _, main_sha = m.git_exec({"rev-parse", "HEAD"}, origin_dir)
+    main_sha = main_sha:match("^%s*(.-)%s*$")
+
+    -- 3. Switch dependency config to branch main
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspaceT2B"
+        configurations { "Debug", "Release" }
+
+    fetch("git_t2b_dep", { git = { url = origin_dir, branch = "main" } })
+
+    local _, cur_sha = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(main_sha, cur_sha)
+
+    local _, cur_br = m.git_exec({"rev-parse", "--abbrev-ref", "HEAD"}, clone_dir)
+    test.isequal("main", cur_br)
+
+    local wks = p.global.getWorkspace("MyWorkspaceT2B")
+    test.isnotnil(test.getproject(wks, "MainPrj"))
+    test.isnil(test.getproject(wks, "TagPrj"))
+end
+
+function suite.commitToBranchTransition()
+    local origin_dir = path.join(TEST_DIR, "origin_commit_to_branch")
+    make_git_repo(origin_dir, "main")
+    write_file(path.join(origin_dir, "premake5.lua"), 'project "CommitOldPrj"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Old commit"}, origin_dir)
+    local _, old_sha = m.git_exec({"rev-parse", "HEAD"}, origin_dir)
+    old_sha = old_sha:match("^%s*(.-)%s*$")
+
+    -- 1. Initial clone with commit pinning
+    fetch("git_c2b_dep", { git = { url = origin_dir, commit = old_sha } })
+    local clone_dir = path.join(CACHE_DIR, "git_c2b_dep")
+
+    -- 2. Add new commit to main branch on origin
+    write_file(path.join(origin_dir, "premake5.lua"), 'project "MainNewPrj"\nkind "StaticLib"\nlanguage "C++"\nfiles { "src/**.cpp" }\n')
+    m.git_exec({"add", "."}, origin_dir)
+    m.git_exec({"commit", "-m", "Main latest commit"}, origin_dir)
+    local _, main_sha = m.git_exec({"rev-parse", "HEAD"}, origin_dir)
+    main_sha = main_sha:match("^%s*(.-)%s*$")
+
+    -- 3. Switch dependency config to branch main
+    m.reset()
+    p.api.reset()
+    workspace "MyWorkspaceC2B"
+        configurations { "Debug", "Release" }
+
+    fetch("git_c2b_dep", { git = { url = origin_dir, branch = "main" } })
+
+    local _, cur_sha = m.git_exec({"rev-parse", "HEAD"}, clone_dir)
+    test.isequal(main_sha, cur_sha)
+
+    local _, cur_br = m.git_exec({"rev-parse", "--abbrev-ref", "HEAD"}, clone_dir)
+    test.isequal("main", cur_br)
+
+    local wks = p.global.getWorkspace("MyWorkspaceC2B")
+    test.isnotnil(test.getproject(wks, "MainNewPrj"))
+    test.isnil(test.getproject(wks, "CommitOldPrj"))
+end
+

@@ -255,10 +255,104 @@ local function sync_git_submodules(target_dir, options, source)
     return true, nil
 end
 
+local function is_shallow_repo(target_dir)
+    return os.isfile(path.join(target_dir, ".git", "shallow"))
+end
+
+local function checkout_git_tag(target_dir, tag_name, opts, name)
+    -- Check if we are already on this tag
+    local ok_cur, cur_sha = git_exec({"rev-parse", "HEAD"}, target_dir, opts)
+    local ok_tag, tag_sha = git_exec({"rev-parse", "--verify", "refs/tags/" .. tag_name .. "^{commit}"}, target_dir, opts)
+    if not ok_tag then
+        ok_tag, tag_sha = git_exec({"rev-parse", "--verify", tag_name .. "^{commit}"}, target_dir, opts)
+    end
+
+    cur_sha = ok_cur and cur_sha or ""
+    tag_sha = ok_tag and tag_sha or ""
+
+    if ok_cur and ok_tag and cur_sha == tag_sha and cur_sha ~= "" then
+        return true, nil -- Already on correct tag
+    end
+
+    -- Attempt targeted shallow fetch for the tag
+    local ok_fetch, fetch_err = git_exec({"-c", "protocol.file.allow=always", "fetch", "--depth", "1", "origin", "tag", tag_name}, target_dir, opts)
+    if not ok_fetch then
+        -- Fallback 1: fetch with explicit refspec
+        ok_fetch, fetch_err = git_exec({"-c", "protocol.file.allow=always", "fetch", "--depth", "1", "origin", "refs/tags/" .. tag_name .. ":refs/tags/" .. tag_name}, target_dir, opts)
+    end
+    if not ok_fetch then
+        -- Fallback 2: fetch all tags
+        ok_fetch, fetch_err = git_exec({"-c", "protocol.file.allow=always", "fetch", "--tags", "origin"}, target_dir, opts)
+    end
+    if not ok_fetch and is_shallow_repo(target_dir) then
+        -- Fallback 3: unshallow repository
+        if p.info then
+            p.info("[fetch] Unshallowing repository for tag '%s'...", tag_name)
+        end
+        git_exec({"-c", "protocol.file.allow=always", "fetch", "--unshallow", "origin"}, target_dir, opts)
+    end
+
+    -- Checkout the tag
+    local ok_checkout, checkout_err = git_exec({"checkout", "tags/" .. tag_name}, target_dir, opts)
+    if not ok_checkout then
+        -- Try direct ref checkout
+        ok_checkout, checkout_err = git_exec({"checkout", tag_name}, target_dir, opts)
+    end
+
+    if not ok_checkout then
+        return false, "Failed to checkout tag '" .. tag_name .. "'" .. (name and (" for '" .. name .. "'") or "") .. ":\n" .. checkout_err
+    end
+
+    return true, nil
+end
+
+local function checkout_git_commit(target_dir, commit_sha, opts, name)
+    local ok_cur, cur_sha = git_exec({"rev-parse", "HEAD"}, target_dir, opts)
+    cur_sha = ok_cur and cur_sha or ""
+    if ok_cur and cur_sha ~= "" and (cur_sha == commit_sha or cur_sha:startswith(commit_sha)) then
+        return true, nil -- Already on correct commit
+    end
+
+    -- Check if commit exists locally
+    local cat_ok, _ = git_exec({"cat-file", "-e", commit_sha .. "^{commit}"}, target_dir, opts)
+    if not cat_ok then
+        cat_ok, _ = git_exec({"rev-parse", "--verify", commit_sha .. "^{commit}"}, target_dir, opts)
+    end
+
+    if cat_ok then
+        local ok_co, co_err = git_exec({"checkout", commit_sha}, target_dir, opts)
+        if ok_co then
+            return true, nil
+        end
+    end
+
+    -- Attempt targeted shallow fetch for specific commit
+    local ok_fetch, fetch_err = git_exec({"-c", "protocol.file.allow=always", "fetch", "--depth", "1", "origin", commit_sha}, target_dir, opts)
+
+    if not ok_fetch then
+        -- Fallback: standard fetch
+        ok_fetch, fetch_err = git_exec({"-c", "protocol.file.allow=always", "fetch", "origin", commit_sha}, target_dir, opts)
+    end
+
+    if not ok_fetch and is_shallow_repo(target_dir) then
+        if p.info then
+            p.info("[fetch] Unshallowing repository to fetch commit %s...", commit_sha:sub(1, 8))
+        end
+        git_exec({"-c", "protocol.file.allow=always", "fetch", "--unshallow", "origin"}, target_dir, opts)
+    end
+
+    local ok_checkout, checkout_err = git_exec({"checkout", commit_sha}, target_dir, opts)
+    if not ok_checkout then
+        return false, "Failed to checkout commit '" .. commit_sha .. "'" .. (name and (" for '" .. name .. "'") or "") .. ":\n" .. checkout_err
+    end
+
+    return true, nil
+end
+
 local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_clone, opts, source)
     if needs_clone then
         local sub_enabled = is_submodules_enabled(opts, source)
-        local clone_args = {"-c", "protocol.file.allow=always", "clone", "--depth", "1"}
+        local clone_args = {"-c", "protocol.file.allow=always", "clone", "--no-local", "--depth", "1"}
         if branch_name then
             table.insert(clone_args, "--branch")
             table.insert(clone_args, branch_name)
@@ -289,11 +383,9 @@ local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_
     current_sha = cur_ok and current_sha or ""
 
     -- 2. Fetch the latest commit for this branch from origin
-    local fetch_args
+    local fetch_args = {"-c", "protocol.file.allow=always", "fetch", "--depth", "1", "origin"}
     if effective_branch then
-        fetch_args = {"fetch", "--depth", "1", "origin", effective_branch}
-    else
-        fetch_args = {"fetch", "--depth", "1", "origin"}
+        table.insert(fetch_args, effective_branch)
     end
 
     local fetch_ok, fetch_err = git_exec(fetch_args, target_dir, opts)
@@ -325,7 +417,10 @@ local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_
             if effective_branch and effective_branch ~= "HEAD" then
                 local cur_ref_ok, cur_ref = git_exec({"rev-parse", "--abbrev-ref", "HEAD"}, target_dir, opts)
                 if cur_ref_ok and cur_ref ~= effective_branch then
-                    local checkout_ok, checkout_err = git_exec({"checkout", effective_branch}, target_dir, opts)
+                    local checkout_ok, checkout_err = git_exec({"checkout", "-B", effective_branch, "FETCH_HEAD"}, target_dir, opts)
+                    if not checkout_ok then
+                        checkout_ok, checkout_err = git_exec({"checkout", effective_branch}, target_dir, opts)
+                    end
                     if not checkout_ok then
                         return false, "Failed to switch to branch '" .. effective_branch .. "' for '" .. name .. "':\n" .. checkout_err
                     end
@@ -350,7 +445,7 @@ end
 local function sync_git_tag(name, target_dir, tag_name, remote_url, needs_clone, opts, source)
     if needs_clone then
         local sub_enabled = is_submodules_enabled(opts, source)
-        local clone_args = {"-c", "protocol.file.allow=always", "clone", "--depth", "1", "--branch", tag_name, remote_url, target_dir}
+        local clone_args = {"-c", "protocol.file.allow=always", "clone", "--no-local", "--depth", "1", "--branch", tag_name, remote_url, target_dir}
         if sub_enabled then
             table.insert(clone_args, "--recursive")
         end
@@ -361,46 +456,7 @@ local function sync_git_tag(name, target_dir, tag_name, remote_url, needs_clone,
         return true, nil
     end
 
-    -- Existing checkout: check if tag commit exists locally (tag is immutable)
-    local des_ok, tag_sha = git_exec({"rev-parse", "--verify", "refs/tags/" .. tag_name .. "^{commit}"}, target_dir, opts)
-    if not des_ok then
-        des_ok, tag_sha = git_exec({"rev-parse", "--verify", tag_name .. "^{commit}"}, target_dir, opts)
-    end
-    tag_sha = des_ok and tag_sha or ""
-
-    if tag_sha ~= "" then
-        -- Local cache hit: tag is already present locally
-        local cur_ok, cur_sha = git_exec({"rev-parse", "HEAD"}, target_dir, opts)
-        cur_sha = cur_ok and cur_sha or ""
-        if cur_sha ~= tag_sha then
-            local co_ok, co_err = git_exec({"checkout", "tags/" .. tag_name}, target_dir, opts)
-            if not co_ok then
-                co_ok, co_err = git_exec({"checkout", tag_name}, target_dir, opts)
-            end
-            if not co_ok then
-                return false, "Failed to checkout local tag '" .. tag_name .. "' for '" .. name .. "':\n" .. co_err
-            end
-        end
-        return true, nil
-    else
-        -- Tag not present locally: fetch from origin
-        local fetch_ok, fetch_err = git_exec({"fetch", "--depth", "1", "origin", "refs/tags/" .. tag_name .. ":refs/tags/" .. tag_name}, target_dir, opts)
-        if not fetch_ok then
-            fetch_ok, fetch_err = git_exec({"fetch", "--tags"}, target_dir, opts)
-        end
-        if not fetch_ok then
-            return false, "Failed to fetch git tag '" .. tag_name .. "' for '" .. name .. "':\n" .. fetch_err
-        end
-
-        local co_ok, co_err = git_exec({"checkout", "tags/" .. tag_name}, target_dir, opts)
-        if not co_ok then
-            co_ok, co_err = git_exec({"checkout", tag_name}, target_dir, opts)
-        end
-        if not co_ok then
-            return false, "Failed to checkout git tag '" .. tag_name .. "' for '" .. name .. "':\n" .. co_err
-        end
-        return true, nil
-    end
+    return checkout_git_tag(target_dir, tag_name, opts, name)
 end
 
 local function sync_git_commit(name, target_dir, commit_sha, remote_url, needs_clone, opts, source)
@@ -414,42 +470,10 @@ local function sync_git_commit(name, target_dir, commit_sha, remote_url, needs_c
         if not clone_ok then
             return false, "Failed to clone repository for commit pinning '" .. name .. "':\n" .. clone_err
         end
-        local co_ok, co_err = git_exec({"checkout", commit_sha}, target_dir, opts)
-        if not co_ok then
-            return false, "Failed to checkout commit " .. commit_sha .. " for '" .. name .. "':\n" .. co_err
-        end
-        return true, nil
+        return checkout_git_commit(target_dir, commit_sha, opts, name)
     end
 
-    -- Existing checkout: check if commit exists locally (commit SHA is immutable)
-    local cat_ok, _ = git_exec({"cat-file", "-e", commit_sha .. "^{commit}"}, target_dir, opts)
-    if not cat_ok then
-        cat_ok, _ = git_exec({"rev-parse", "--verify", commit_sha .. "^{commit}"}, target_dir, opts)
-    end
-
-    if cat_ok then
-        -- Commit exists locally
-        local cur_ok, cur_sha = git_exec({"rev-parse", "HEAD"}, target_dir, opts)
-        cur_sha = cur_ok and cur_sha or ""
-        if cur_sha ~= commit_sha and not cur_sha:startswith(commit_sha) then
-            local co_ok, co_err = git_exec({"checkout", commit_sha}, target_dir, opts)
-            if not co_ok then
-                return false, "Failed to checkout commit " .. commit_sha .. " for '" .. name .. "':\n" .. co_err
-            end
-        end
-        return true, nil
-    else
-        -- Commit not present locally: fetch from origin
-        local fetch_ok, fetch_err = git_exec({"fetch", "origin", commit_sha}, target_dir, opts)
-        if not fetch_ok then
-            return false, "Failed to fetch commit " .. commit_sha .. " for '" .. name .. "':\n" .. fetch_err
-        end
-        local co_ok, co_err = git_exec({"checkout", commit_sha}, target_dir, opts)
-        if not co_ok then
-            return false, "Failed to checkout commit " .. commit_sha .. " for '" .. name .. "':\n" .. co_err
-        end
-        return true, nil
-    end
+    return checkout_git_commit(target_dir, commit_sha, opts, name)
 end
 
 local function normalize_url(url)
@@ -554,6 +578,9 @@ local function fetch_git_source(name, source, options, target_dir)
     return true, script_file
 end
 
+m.is_shallow_repo = is_shallow_repo
+m.checkout_git_tag = checkout_git_tag
+m.checkout_git_commit = checkout_git_commit
 m.sync_git_branch = sync_git_branch
 m.sync_git_tag = sync_git_tag
 m.sync_git_commit = sync_git_commit
