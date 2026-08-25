@@ -1,21 +1,37 @@
 --
 -- src/graph.lua
--- Dependency DAG tracking, fetch stacks, cycle detection & option cascading
+-- Dependency DAG tracking, fetch stacks, cycle detection & option cascading.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
 local p = premake
 local m = premake.modules.fetch
 
+---
+-- Retrieve the cached exports table of a previously fetched dependency.
+--
+-- @param name string: Dependency name.
+-- @return table|nil: Exports table or nil if not yet fetched.
+---
 function m.get(name)
     if type(name) ~= "string" then return nil end
     return m.registry[name]
 end
 
+---
+-- Retrieve the global dependency DAG graph node registry.
+--
+-- @return table: Map of dependency name to graph node information.
+---
 function m.get_graph()
     return m.graph
 end
 
+---
+-- Reset all internal premake-fetch module state, caches, registries, and stacks.
+-- Primarily used during unit tests and build reinitialization.
+---
 function m.reset()
     m.registry = {}
     m._sources = {}
@@ -31,6 +47,13 @@ function m.reset()
     m._root_cache_cleaned = nil
 end
 
+---
+-- Cascade inheritable configuration options (warnings, version_policy, inherit, group)
+-- from a parent dependency fetch to child transitive dependencies.
+--
+-- @param child_options table|nil: Options explicitly provided for the child fetch.
+-- @return table: Effective merged options table.
+---
 local function cascade_parent_options(child_options)
     local parent_options = m._options_stack[#m._options_stack]
     if not parent_options then
@@ -89,6 +112,13 @@ local function cascade_parent_options(child_options)
     return cascaded
 end
 
+---
+-- Push a dependency onto the active fetch stack and detect cyclic dependencies.
+-- Raises an error with the complete dependency cycle path if a loop is detected.
+--
+-- @param name string: Dependency name.
+-- @param effective_options table: Effective options table for the dependency.
+---
 local function push_fetch_stack(name, effective_options)
     local idx = table.indexof(m._fetch_stack, name)
     if idx then
@@ -103,11 +133,23 @@ local function push_fetch_stack(name, effective_options)
     table.insert(m._options_stack, effective_options or {})
 end
 
+---
+-- Pop the top dependency and options from the active fetch stack upon completion or unwind.
+---
 local function pop_fetch_stack()
     table.remove(m._fetch_stack)
     table.remove(m._options_stack)
 end
 
+---
+-- Record or update a dependency node within the global dependency DAG graph.
+-- Tracks source descriptor, callers (requested_by), and outgoing sub-dependencies.
+--
+-- @param name string: Dependency name.
+-- @param norm_source table: Normalized source descriptor.
+-- @param caller_name string: Requesting dependency or workspace name.
+-- @return table: The recorded graph node table.
+---
 local function record_graph_node(name, norm_source, caller_name)
     if not m.graph[name] then
         m.graph[name] = {

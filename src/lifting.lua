@@ -1,12 +1,19 @@
 --
 -- src/lifting.lua
--- Workspace project extraction, usage lifting & sandboxed inclusion workflow
+-- Workspace project extraction, usage lifting & sandboxed inclusion workflow.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
 local p = premake
 local m = premake.modules.fetch
 
+---
+-- Lift workspace usages (usage projects) from a dependency workspace into the host workspace.
+--
+-- @param source_wks table: Dependency workspace object.
+-- @param target_wks table: Host workspace object.
+---
 local function lift_workspace_usages(source_wks, target_wks)
     if not source_wks.usages then return end
     target_wks.usages = target_wks.usages or {}
@@ -22,6 +29,18 @@ local function lift_workspace_usages(source_wks, target_wks)
     end
 end
 
+---
+-- Execute a dependency Premake script within an isolated sandbox environment,
+-- extract projects and usages, apply target filtering, promote them into the host workspace,
+-- and apply configuration shielding and overrides.
+--
+-- @param name string: Dependency name.
+-- @param script_file string: Absolute path to dependency premake5.lua.
+-- @param dep_dir string: Dependency directory path.
+-- @param options table: Fetch options.
+-- @param host_workspace table: Active host workspace object.
+-- @return table: Final exports table for the dependency.
+---
 local function sandboxed_include(name, script_file, dep_dir, options, host_workspace)
     -- Capture ambient host group before sandbox execution
     local ambient_group_obj = p.api.scope.group
@@ -82,7 +101,9 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
 
     -- Step 1: Discover all projects from newly created workspaces
     for _, wks in pairs(new_workspaces) do
-        verbosef("Lifting projects from workspace " .. wks.name .. " into workspace " .. host_workspace.name)
+        if p.verbosef then
+            p.verbosef("[fetch] Lifting projects from workspace %s into workspace %s", wks.name, host_workspace.name)
+        end
         lift_workspace_usages(wks, host_workspace)
 
         local workspace_blocks = wks.blocks
@@ -139,7 +160,9 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
             table.insert(lifted_projects, prj)
         else
             excluded_project_names[prj.name] = true
-            verbosef("Excluding project '%s' from dependency '%s' based on target filtering", prj.name, name)
+            if p.verbosef then
+                p.verbosef("[fetch] Excluding project '%s' from dependency '%s' based on target filtering", prj.name, name)
+            end
             if item.is_bare then
                 local idx = table.indexof(host_workspace.projects, prj)
                 if idx then
@@ -162,7 +185,9 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
     local root = p.api.rootContainer()
     local global_workspaces = root.workspaces
     for _, wks in pairs(new_workspaces) do
-        verbosef("Removing workspace " .. wks.name .. " from global list of workspaces")
+        if p.verbosef then
+            p.verbosef("[fetch] Removing workspace %s from global list of workspaces", wks.name)
+        end
         local idx = table.indexof(global_workspaces, wks)
         if idx then
             table.remove(global_workspaces, idx)

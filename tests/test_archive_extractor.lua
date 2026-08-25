@@ -1,4 +1,12 @@
+--
+-- tests/test_archive_extractor.lua
+-- Unit tests for archive format detection, zip extraction, and tar extraction fallbacks.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_archive_extractor")
+
 local p = premake
 local m = premake.modules.fetch
 

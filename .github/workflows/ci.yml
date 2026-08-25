@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  windows:
+    name: Windows (${{ matrix.msdev }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            msdev: vs2022
+          - os: windows-latest
+            msdev: vs2026
+            continue-on-error: true
+    continue-on-error: ${{ matrix.continue-on-error == true }}
+    steps:
+      - name: Checkout premake-fetch
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Install Premake 5
+        uses: Jarod42/install-premake5@v7
+        with:
+          msdev: ${{ matrix.msdev }}
+
+      - name: Verify Premake Version
+        run: premake5 --version
+
+      - name: Run Full Test Suite
+        run: premake5 test --test-all
+
+      - name: Run Build Validation (${{ matrix.msdev }})
+        run: premake5 validate-build --action=${{ matrix.msdev }}
+
+  linux:
+    name: Linux (Full Test Suite & Build Hooks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout premake-fetch
+        uses: actions/checkout@v4
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl wget tar git ninja-build gcc g++ clang
+
+      - name: Install Premake 5
+        uses: Jarod42/install-premake5@v7
+
+      - name: Verify Premake Version
+        run: premake5 --version
+
+      - name: Run Full Test Suite
+        run: premake5 test --test-all
+
+      # Future Expansion: Linux validation via Ninja with GCC and Clang
+      # - name: Run Build Validation (Ninja + GCC)
+      #   run: |
+      #     premake5 ninja --cc=gcc
+      #     ninja -C build
+      #
+      # - name: Run Build Validation (Ninja + Clang)
+      #   run: |
+      #     premake5 ninja --cc=clang
+      #     ninja -C build
+
+  macos:
+    name: macOS (Full Test Suite)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout premake-fetch
+        uses: actions/checkout@v4
+
+      - name: Install Premake 5
+        uses: Jarod42/install-premake5@v7
+
+      - name: Verify Premake Version
+        run: premake5 --version
+
+      - name: Run Full Test Suite
+        run: premake5 test --test-all

@@ -1,12 +1,20 @@
 --
 -- src/filtering.lua
--- Target whitelist/blacklist filtering, link pruning & additive project union
+-- Target whitelist/blacklist filtering, link pruning & additive project union.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
 local p = premake
 local m = premake.modules.fetch
 
+---
+-- Check if a given string matches any pattern in a list (exact matches or glob wildcards * and ?).
+--
+-- @param str string: The string to test.
+-- @param pattern_list string|table: Pattern or list of patterns.
+-- @return boolean: True if matched.
+---
 local function matches_pattern_list(str, pattern_list)
     if not pattern_list or not str then return false end
     if type(pattern_list) ~= "table" then
@@ -37,6 +45,13 @@ local function matches_pattern_list(str, pattern_list)
     return false
 end
 
+---
+-- Determine whether a project should be lifted into the host workspace based on targets and exclude options.
+--
+-- @param prj_name string: Project name.
+-- @param options table|nil: Fetch options.
+-- @return boolean: True if project passes whitelist and blacklist criteria.
+---
 local function should_lift_project(prj_name, options)
     if not options then return true end
 
@@ -53,6 +68,13 @@ local function should_lift_project(prj_name, options)
     return true
 end
 
+---
+-- Warn if any target patterns specified in options failed to match any discovered projects.
+--
+-- @param dep_name string: Dependency name.
+-- @param all_project_names table: List of all project names in the dependency.
+-- @param options table|nil: Fetch options.
+---
 local function check_unmatched_targets(dep_name, all_project_names, options)
     if not options or not options.targets then return end
     local target_list = options.targets
@@ -77,6 +99,12 @@ local function check_unmatched_targets(dep_name, all_project_names, options)
     end
 end
 
+---
+-- Prune links, dependson, and uses references from surviving projects to any excluded projects.
+--
+-- @param surviving_projects table: Array of projects that are being lifted.
+-- @param excluded_names table: Map of project name to boolean for excluded projects.
+---
 local function prune_excluded_project_links(surviving_projects, excluded_names)
     if not excluded_names or not next(excluded_names) then return end
 
@@ -132,6 +160,12 @@ local function prune_excluded_project_links(surviving_projects, excluded_names)
     end
 end
 
+---
+-- Restore previously pruned links, dependson, and uses when a target is additively lifted.
+--
+-- @param surviving_projects table: Array of all currently lifted projects.
+-- @param newly_lifted_names table: Map of newly lifted project names.
+---
 local function restore_lifted_project_links(surviving_projects, newly_lifted_names)
     if not newly_lifted_names or not next(newly_lifted_names) then return end
 
@@ -184,6 +218,13 @@ local function restore_lifted_project_links(surviving_projects, newly_lifted_nam
     end
 end
 
+---
+-- Additively lift additional projects into the host workspace when a subsequent fetch call
+-- requests targets that were excluded during earlier fetch calls.
+--
+-- @param name string: Dependency name.
+-- @param options table: Fetch options with targets/exclude specifications.
+---
 local function apply_additive_targets(name, options)
     local dep_state = m._dependency_projects and m._dependency_projects[name]
     if not dep_state or not options then return end
@@ -223,7 +264,9 @@ local function apply_additive_targets(name, options)
                 table.insert(newly_lifted_projects, prj)
                 newly_lifted_names[prj.name] = true
 
-                verbosef("Additively lifted project '%s' for dependency '%s'", prj.name, name)
+                if p.verbosef then
+                    p.verbosef("[fetch] Additively lifted project '%s' for dependency '%s'", prj.name, name)
+                end
             end
         end
     end

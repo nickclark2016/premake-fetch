@@ -1,4 +1,12 @@
+--
+-- tests/premake5.lua
+-- Build validation test workspace definition.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 include "../fetch"
+
 
 workspace "fetch_tests"
     configurations { "Debug", "Release" }

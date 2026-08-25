@@ -1,4 +1,12 @@
+--
+-- tests/test_field_stripping.lua
+-- Unit tests for Premake field reflection and workspace property stripping.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_field_stripping")
+
 local p = premake
 local m = premake.modules.fetch
 

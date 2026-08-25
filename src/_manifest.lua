@@ -1,8 +1,10 @@
 --
 -- src/_manifest.lua
--- Premake Fetch Module - Submodule Manifest
+-- Premake Fetch Module - Submodule Manifest.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
+
 
 return {
     "semver.lua",

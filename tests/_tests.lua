@@ -1,4 +1,12 @@
+--
+-- tests/_tests.lua
+-- Premake Fetch test suite runner entrypoint.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 require('fetch')
+
 
 local function should_run_all_tests()
     if not _OPTIONS then

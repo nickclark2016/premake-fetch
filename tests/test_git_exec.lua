@@ -1,4 +1,12 @@
+--
+-- tests/test_git_exec.lua
+-- Unit tests for git CLI process execution and argument escaping.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_git_exec")
+
 local p = premake
 local m = premake.modules.fetch
 

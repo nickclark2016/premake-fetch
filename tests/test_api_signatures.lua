@@ -1,4 +1,12 @@
+--
+-- tests/test_api_signatures.lua
+-- Unit tests for Premake fetch() DSL API signatures and parameter validation.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_api_signatures")
+
 local p = premake
 
 function suite.setup()

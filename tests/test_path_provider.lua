@@ -1,4 +1,12 @@
+--
+-- tests/test_path_provider.lua
+-- Unit tests for the local Path / directory source provider.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_path_provider")
+
 local p = premake
 
 function suite.setup()

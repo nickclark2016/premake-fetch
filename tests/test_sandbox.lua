@@ -1,4 +1,12 @@
+--
+-- tests/test_sandbox.lua
+-- Unit tests for sandboxed Lua execution, scope isolation, and export table handling.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_sandbox")
+
 local p = premake
 
 function suite.setup()

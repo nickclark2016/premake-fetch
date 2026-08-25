@@ -1,6 +1,7 @@
 --
 -- src/providers/url.lua
--- URL / remote archive provider stub
+-- URL / remote archive source provider implementation.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
@@ -9,6 +10,14 @@ local m = premake.modules.fetch
 
 local real_io_open = io.open
 
+
+---
+-- Extract and normalize URL and HTTP headers from source and options tables.
+--
+-- @param source table: Source descriptor with url and optional headers.
+-- @param options table|nil: Optional fetch options with headers.
+-- @return string|nil, table: Raw URL string and merged HTTP headers table.
+---
 local function extract_url_info(source, options)
     options = options or {}
     local raw_url
@@ -40,6 +49,14 @@ local function extract_url_info(source, options)
     return raw_url, merged_headers
 end
 
+---
+-- Download a remote file to a local destination with fallback through built-in http, curl, and wget.
+--
+-- @param url string: Remote URL.
+-- @param dest_path string: Destination file path.
+-- @param options table|nil: Download options (headers, progress).
+-- @return boolean, string|nil: Success status, or false and error message.
+---
 local function download_file(url, dest_path, options)
     options = options or {}
     local headers = options.headers or {}
@@ -122,6 +139,12 @@ local function download_file(url, dest_path, options)
     end
 end
 
+---
+-- Check if a filename corresponds to a supported compressed archive format (.zip, .tar.gz, .tgz, .tar.bz2, .tbz2, .tar.xz, .txz, .tar).
+--
+-- @param filename string: The filename or URL.
+-- @return boolean: True if the file extension represents a supported archive.
+---
 local function is_archive(filename)
     if not filename or type(filename) ~= "string" then
         return false
@@ -137,6 +160,15 @@ local function is_archive(filename)
     return false
 end
 
+---
+-- Extract a downloaded archive into a destination directory.
+-- Supports zip (Premake built-in, tar, PowerShell Expand-Archive, unzip) and tarballs (tar -xf).
+--
+-- @param archive_path string: Local path to archive file.
+-- @param target_dir string: Destination directory path.
+-- @param options table: Fetch options.
+-- @return boolean, string|nil: Success status, or false and error message.
+---
 local function extract_archive(archive_path, target_dir, options)
     options = options or {}
     local filename = path.getname(archive_path):lower()
@@ -210,6 +242,13 @@ local function extract_archive(archive_path, target_dir, options)
     return false, "Unsupported archive format for file: " .. filename
 end
 
+---
+-- Detect and flatten a single top-level directory inside an extracted archive
+-- (e.g. promoting 'repo-main/...' directly to the dependency root).
+--
+-- @param target_dir string: Extracted directory path.
+-- @param options table: Fetch options.
+---
 local function flatten_single_root_directory(target_dir, options)
     if options and options.strip_components == 0 then
         return
@@ -264,6 +303,12 @@ local function flatten_single_root_directory(target_dir, options)
     end
 end
 
+---
+-- Read the metadata cache stamp file (.fetch_stamp) for an extracted URL dependency.
+--
+-- @param target_dir string: Dependency directory path.
+-- @return table|nil: Stamp metadata table if valid, or nil.
+---
 local function read_fetch_stamp(target_dir)
     local stamp_file = path.join(target_dir, ".fetch_stamp")
     if not os.isfile(stamp_file) then return nil end
@@ -278,6 +323,12 @@ local function read_fetch_stamp(target_dir)
     return nil
 end
 
+---
+-- Write the metadata cache stamp file (.fetch_stamp) after successful download and extraction.
+--
+-- @param target_dir string: Dependency directory path.
+-- @param data table: Metadata fields to serialize.
+---
 local function write_fetch_stamp(target_dir, data)
     local stamp_file = path.join(target_dir, ".fetch_stamp")
     local open_fn = real_io_open or io.open
@@ -292,6 +343,15 @@ local function write_fetch_stamp(target_dir, data)
     end
 end
 
+---
+-- Fetch, download, verify checksum, and extract a remote URL / archive dependency.
+--
+-- @param name string: Dependency name.
+-- @param source table: URL source descriptor.
+-- @param options table: Fetch options.
+-- @param target_dir string: Destination cache directory.
+-- @return boolean, string: Success status and script file path or error message.
+---
 local function fetch_url_source(name, source, options, target_dir)
     options = options or {}
     local raw_url, headers = m.extract_url_info(source, options)

@@ -1,4 +1,12 @@
+--
+-- tests/test_url_downloader.lua
+-- Unit tests for URL file downloading, headers, and tool fallbacks (http, curl, wget).
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_url_downloader")
+
 local p = premake
 local m = premake.modules.fetch
 

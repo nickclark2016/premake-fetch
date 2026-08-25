@@ -1,7 +1,7 @@
 --
 -- fetch.lua
--- Premake module entry point & orchestrator
---
+-- Premake fetch module entry point & orchestrator.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 

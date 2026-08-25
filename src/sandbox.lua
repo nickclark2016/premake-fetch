@@ -1,12 +1,21 @@
 --
 -- src/sandbox.lua
--- Sandboxed Lua script execution, scope isolation & export finalization
+-- Sandboxed Lua script execution, scope isolation & export finalization.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
 local p = premake
 local m = premake.modules.fetch
 
+---
+-- Execute a Lua script file within a custom sandboxed environment table.
+-- Compatible across Lua 5.1 (setfenv) and Lua 5.2/5.3 (loadfile env).
+--
+-- @param script_path string: Absolute path to script file.
+-- @param env table: Sandbox environment table.
+-- @return any, string|nil: Script return value, or nil and error message.
+---
 local function run_script_in_env(script_path, env)
     if not os.isfile(script_path) then
         return nil, "File not found: " .. script_path
@@ -43,6 +52,14 @@ local function run_script_in_env(script_path, env)
     return result, nil
 end
 
+---
+-- Merge script return values and exports into final registry entry for a dependency.
+--
+-- @param dep_name string: Dependency name.
+-- @param exports table: Sandbox exports table.
+-- @param script_return_val any: Return value from executing dependency script.
+-- @return table: Final combined exports table.
+---
 local function finalize_exports(dep_name, exports, script_return_val)
     local final_exports = exports or {}
 
@@ -58,6 +75,17 @@ local function finalize_exports(dep_name, exports, script_return_val)
     return final_exports
 end
 
+---
+-- Construct an isolated sandbox execution environment for a fetched dependency.
+-- Provides isolated _G, exports, fetch_options, _SCRIPT, _SCRIPT_DIR, and sandboxed include().
+--
+-- @param dep_name string: Dependency name.
+-- @param dep_dir string: Dependency directory path.
+-- @param script_file string|nil: Premake script path.
+-- @param options table|nil: Fetch options.
+-- @param host_workspace table: Active host workspace object.
+-- @return table, table: Sandboxed env table and exports table.
+---
 local function create_sandbox_env(dep_name, dep_dir, script_file, options, host_workspace)
     local env = {}
     local exports = {}

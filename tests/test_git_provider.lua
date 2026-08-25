@@ -1,4 +1,12 @@
+--
+-- tests/test_git_provider.lua
+-- Unit tests for the Git source provider SPI implementation.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_git_provider")
+
 local p = premake
 local m = premake.modules.fetch
 

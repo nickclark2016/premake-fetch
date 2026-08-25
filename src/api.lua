@@ -1,12 +1,19 @@
 --
 -- src/api.lua
--- Premake Fetch module public DSL API, parameter validation & execution dispatcher
+-- Premake Fetch module public DSL API, parameter validation & execution dispatcher.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
 local p = premake
 local m = premake.modules.fetch
 
+---
+-- Parse a comma, semicolon, or whitespace separated string or list of target strings.
+--
+-- @param input string|table|nil: Raw target list or string.
+-- @return table|nil: Clean list of target strings, or nil if empty.
+---
 local function parse_target_list(input)
     if not input or input == "" or input == true then
         return nil
@@ -34,6 +41,12 @@ end
 
 m.parse_target_list = parse_target_list
 
+---
+-- Check if offline mode is active via CLI options (--fetch-offline, --no-fetch) or option tables.
+--
+-- @param options table|nil: Optional fetch options.
+-- @return boolean: True if offline mode is active.
+---
 function m.is_offline(options)
     if _OPTIONS then
         if _OPTIONS["fetch-offline"] ~= nil and _OPTIONS["fetch-offline"] ~= false then
@@ -49,6 +62,13 @@ function m.is_offline(options)
     return m.offline == true
 end
 
+---
+-- Check if force update is active for a dependency via CLI options (--fetch-update, --fetch-force) or options table.
+--
+-- @param name string: Dependency name.
+-- @param options table|nil: Optional fetch options.
+-- @return boolean: True if force update is enabled for this dependency.
+---
 function m.is_force_update(name, options)
     if _OPTIONS then
         local upd = _OPTIONS["fetch-update"]
@@ -75,6 +95,12 @@ function m.is_force_update(name, options)
     return false
 end
 
+---
+-- Purge the local cache directories for specific dependencies or the entire root cache.
+--
+-- @param target_name string|table|nil: Dependency name(s) to purge, or nil/"all"/"*" to purge everything.
+-- @param options table|nil: Optional fetch options containing custom cache_dir.
+---
 function m.clean_cache(target_name, options)
     local root_cache = m.get_cache_dir(nil, options)
     local targets = parse_target_list(target_name)
@@ -123,6 +149,16 @@ function m.clean_cache(target_name, options)
     end
 end
 
+---
+-- Internal fetch executor: handles option cascading, cache paths, source normalization,
+-- diamond deduplication, SemVer conflict resolution, provider download, and sandboxed inclusion.
+--
+-- @param name string: Dependency name.
+-- @param source table: Source descriptor.
+-- @param options table: Fetch options.
+-- @param caller_dir string: Directory of script calling fetch.
+-- @return table: Dependency exported symbol table.
+---
 function m._execute_fetch(name, source, options, caller_dir)
     local caller_name = (options and options._caller_name) or (#m._fetch_stack > 0 and m._fetch_stack[#m._fetch_stack]) or "host"
     local effective_options = m.cascade_parent_options(options)
@@ -210,6 +246,21 @@ function m._execute_fetch(name, source, options, caller_dir)
     return exports_or_err
 end
 
+---
+-- Public fetch() DSL entrypoint. Fetches, sandboxes, isolates, and lifts remote or local dependencies
+-- into the active Premake workspace context.
+--
+-- Signature 1: fetch(name, source, [options])
+--   fetch("glfw", { git = "https://github.com/glfw/glfw.git", tag = "3.4" }, { group = "ThirdParty" })
+--
+-- Signature 2: fetch({ name = "...", git = "...", ... })
+--   fetch({ name = "miniz", path = "./vendor/miniz", targets = { "miniz" } })
+--
+-- @param name_or_args string|table: Dependency name string or combined configuration table.
+-- @param source table|nil: Source specification (git, path/local, url).
+-- @param options table|nil: Configuration options (targets, exclude, group, inherit, config_map, warnings, etc.).
+-- @return table: The dependency's exported symbols/modules table.
+---
 local function fetch_fn(name_or_args, source, options)
     local caller_dir = _SCRIPT_DIR
 
@@ -270,14 +321,21 @@ end
 _G.fetch = setmetatable({
     get = m.get,
     graph = m.get_graph,
-    registry = m.registry,
     clean_cache = m.clean_cache,
     get_cache_dir = m.get_cache_dir,
     get_cache_root = m.get_cache_root,
     is_offline = m.is_offline,
-    is_force_update = m.is_force_update
+    is_force_update = m.is_force_update,
+    reset = m.reset
 }, {
     __call = function(self, ...)
         return fetch_fn(...)
+    end,
+    __index = function(self, key)
+        if key == "registry" then
+            return m.registry
+        end
+        return m[key]
     end
 })
+

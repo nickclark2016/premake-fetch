@@ -1,13 +1,20 @@
 --
 -- src/shielding.lua
--- Premake reflection field classifier & engine overrides (filterBlocks, configset compile, shielding)
+-- Premake reflection field classifier & engine overrides (filterBlocks, configset compile, shielding).
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
 local p = premake
 local m = premake.modules.fetch
 
--- Procedural field classifier using Premake reflection
+---
+-- Inspect a Premake field's registration, scope, container capability, and paths via Premake reflection.
+-- Caches classification results for high performance.
+--
+-- @param field_name string: The Premake field name to classify.
+-- @return table: Field classification metadata.
+---
 local function classify_field(field_name)
     if m._field_classification_cache[field_name] ~= nil then
         return m._field_classification_cache[field_name]
@@ -49,7 +56,13 @@ local function classify_field(field_name)
     return info
 end
 
--- Procedural block sanitizer for inherited workspace blocks
+---
+-- Sanitize an inherited workspace block by stripping workspace-only fields and attaching origin metadata.
+--
+-- @param block table: Raw workspace block.
+-- @param prj table: Destination project object.
+-- @return table: Sanitized inherited block.
+---
 local function sanitize_inherited_workspace_block(block, prj)
     local clean_block = {}
 

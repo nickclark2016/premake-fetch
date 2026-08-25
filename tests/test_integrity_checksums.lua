@@ -1,4 +1,12 @@
+--
+-- tests/test_integrity_checksums.lua
+-- Unit tests for SHA256, SHA1, and MD5 cryptographic integrity checksum verification.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_integrity_checksums")
+
 local p = premake
 local m = premake.modules.fetch
 

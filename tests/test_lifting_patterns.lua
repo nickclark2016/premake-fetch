@@ -1,4 +1,12 @@
+--
+-- tests/test_lifting_patterns.lua
+-- Unit tests for workspace project lifting patterns (bare vs nested workspaces and usages).
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_lifting_patterns")
+
 local p = premake
 
 local function find_block_field(prj, field_name)

@@ -1,12 +1,23 @@
 --
 -- src/providers/path.lua
--- Local path source provider implementation
+-- Local path source provider implementation.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
 local p = premake
 local m = premake.modules.fetch
 
+---
+-- Resolve and validate a local directory or direct script path source.
+--
+-- @param name string: Dependency name.
+-- @param source table: Source descriptor with path/local field.
+-- @param options table: Fetch options (e.g. script).
+-- @param target_dir string: Destination cache directory.
+-- @param caller_dir string: Directory of script that initiated fetch.
+-- @return boolean, string: Success status and absolute script path, or false and error.
+---
 local function fetch_path_source(name, source, options, target_dir, caller_dir)
     local raw_path = source.path or source["local"]
     if type(raw_path) ~= "string" or raw_path:match("^%s*$") then

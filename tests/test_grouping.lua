@@ -1,4 +1,12 @@
+--
+-- tests/test_grouping.lua
+-- Unit tests for hierarchical solution folder grouping.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_grouping")
+
 local p = premake
 
 function suite.setup()

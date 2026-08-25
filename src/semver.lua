@@ -1,6 +1,7 @@
 --
 -- src/semver.lua
--- Semantic Versioning (SemVer 2.0.0) parser, comparator & conflict resolution engine
+-- Semantic Versioning (SemVer 2.0.0) parser, comparator & conflict resolution engine.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
@@ -8,6 +9,7 @@ local p = premake
 local m = premake.modules.fetch
 
 local semver = {}
+
 
 local function checkPositiveInteger(number, name)
     assert(number >= 0, name .. ' must be a valid positive number')
@@ -171,6 +173,13 @@ end
 
 setmetatable(semver, { __call = function(_, ...) return new_semver(...) end })
 
+---
+-- Parse a Git tag or version string into a SemVer object.
+-- Strips leading 'v' or 'V' prefixes if present.
+--
+-- @param tag_str string: The version string or Git tag.
+-- @return table|nil: Parsed SemVer object, or nil if invalid.
+---
 local function parse_semver(tag_str)
     if type(tag_str) ~= "string" then return nil end
     local clean = tag_str:match("^[vV]?(%d+.*)$")
@@ -182,6 +191,13 @@ local function parse_semver(tag_str)
     return nil
 end
 
+---
+-- Determine the effective version resolution policy for a fetch request.
+-- CLI flags take precedence over per-call options and global configuration.
+--
+-- @param options table: Fetch options passed by caller.
+-- @return string: "semver" | "latest" | "first" | "error"
+---
 local function get_effective_policy(options)
     if _OPTIONS and _OPTIONS["fetch-force-latest"] then
         return "latest"
@@ -195,6 +211,12 @@ local function get_effective_policy(options)
     return m.version_policy or "semver"
 end
 
+---
+-- Retrieve caller script or workspace identity for diagnostic logging.
+--
+-- @param options table: Fetch options passed by caller.
+-- @return string: Caller identifier (e.g. project name or script:line).
+---
 local function get_caller_identity(options)
     if options and options.caller then
         return options.caller
@@ -212,6 +234,12 @@ local function get_caller_identity(options)
     return "root script"
 end
 
+---
+-- Format a human-readable summary of a normalized source descriptor.
+--
+-- @param src table: Normalized source table.
+-- @return string: Formatted summary string.
+---
 local function format_source_summary(src)
     if not src then return "(unknown)" end
     if src.type == "git" then
@@ -233,6 +261,16 @@ local function format_source_summary(src)
     return tostring(src.type or "unknown")
 end
 
+---
+-- Handle non-SemVer source conflicts (different branches, commits, or providers).
+--
+-- @param name string: Dependency name.
+-- @param existing_source table: Currently loaded normalized source.
+-- @param new_source table: Newly requested normalized source.
+-- @param options table: Fetch options.
+-- @param caller_name string: Identity of caller requesting new source.
+-- @return table: Existing registered exports.
+---
 local function handle_source_conflict(name, existing_source, new_source, options, caller_name)
     local policy = get_effective_policy(options)
     if policy == "error" then
@@ -257,6 +295,17 @@ local function handle_source_conflict(name, existing_source, new_source, options
     return m.registry[name]
 end
 
+---
+-- Resolve SemVer version conflicts between existing loaded and newly requested sources.
+-- Applies major version boundary checking, minor/patch upgrades, and policy overrides.
+--
+-- @param name string: Dependency name.
+-- @param existing_source table: Currently loaded source.
+-- @param new_source table: Newly requested source.
+-- @param options table: Fetch options.
+-- @param caller_name string: Identity of caller requesting dependency.
+-- @return table: Registered exports table for resolved dependency.
+---
 local function resolve_semver_conflict(name, existing_source, new_source, options, caller_name)
     local policy = get_effective_policy(options)
     local v_existing = parse_semver(existing_source and existing_source.tag)

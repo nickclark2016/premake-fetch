@@ -1,4 +1,12 @@
+--
+-- tests/test_diamond_dependencies.lua
+-- Unit tests for diamond dependency deduplication and SemVer conflict resolution.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_diamond_dependencies")
+
 local p = premake
 local m = premake.modules.fetch
 

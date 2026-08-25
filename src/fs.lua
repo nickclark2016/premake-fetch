@@ -1,12 +1,20 @@
 --
 -- src/fs.lua
--- Filesystem and URL normalization utilities
+-- Filesystem and URL normalization utilities.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
 local p = premake
 local m = premake.modules.fetch
 
+---
+-- Normalize a repository or download URL by trimming whitespace,
+-- standardizing slashes, stripping trailing slashes, and removing '.git' extensions.
+--
+-- @param url string: The raw input URL.
+-- @return string: The normalized lowercase URL.
+---
 local function normalize_url(url)
     url = tostring(url or ""):match("^%s*(.-)%s*$") or ""
     url = url:gsub("\\", "/")
@@ -17,6 +25,12 @@ local function normalize_url(url)
     return url:lower()
 end
 
+---
+-- Forcefully remove a directory tree, handling read-only/hidden files and Windows file locks.
+--
+-- @param dir_path string: The filesystem path to delete.
+-- @return boolean, string|nil: True if successfully removed, or false and error message.
+---
 local function force_rmdir(dir_path)
     if not dir_path or (not os.isdir(dir_path) and not os.isfile(dir_path)) then
         return true
@@ -47,9 +61,13 @@ local function force_rmdir(dir_path)
             return true
         end
 
-        -- Wait briefly for filesystem pending delete-on-close to settle
-        local deadline = os.clock() + 0.2
-        while (os.isdir(dir_path) or os.isfile(dir_path)) and os.clock() < deadline do
+        -- Settle pending delete-on-close handles
+        if attempt < 5 then
+            if is_win then
+                os.execute("ping -n 1 127.0.0.1 > NUL 2>&1")
+            else
+                os.execute("sleep 0.1 > /dev/null 2>&1")
+            end
         end
 
         if not os.isdir(dir_path) and not os.isfile(dir_path) then
@@ -64,6 +82,13 @@ local function force_rmdir(dir_path)
     return true
 end
 
+
+---
+-- Probe system PATH for an executable tool and cache the lookup result.
+--
+-- @param tool_name string: The binary executable name to check.
+-- @return boolean: True if executable is present in PATH.
+---
 local function has_cli_tool(tool_name)
     if not tool_name or type(tool_name) ~= "string" or tool_name:match("^%s*$") then
         return false
@@ -80,6 +105,14 @@ local function has_cli_tool(tool_name)
     return available
 end
 
+---
+-- Compute cryptographic hash for a given file on disk.
+-- Supports SHA256, SHA1, and MD5 algorithms across Windows and POSIX.
+--
+-- @param file_path string: Absolute path to target file.
+-- @param algorithm string|nil: Algorithm name ("SHA256" | "SHA1" | "MD5", defaults to "SHA256").
+-- @return string|nil, string|nil: Hex hash string, or nil and error message.
+---
 local function compute_file_hash(file_path, algorithm)
     algorithm = (algorithm or "sha256"):upper()
 
@@ -143,6 +176,14 @@ local function compute_file_hash(file_path, algorithm)
     return hash_str, nil
 end
 
+---
+-- Verify integrity checksum of a downloaded file against expected hash in source/options.
+--
+-- @param file_path string: Downloaded file path.
+-- @param source table: Dependency source descriptor.
+-- @param options table: Fetch options.
+-- @return boolean, string|nil: True if valid or ignored, or false and error message.
+---
 local function verify_file_checksum(file_path, source, options)
     options = options or {}
     source = source or {}
@@ -217,6 +258,13 @@ local function verify_file_checksum(file_path, source, options)
     return true, nil
 end
 
+---
+-- Resolve the global or overridden fetch cache root directory.
+-- Priority: options.cache_dir > m.cache_dir > PREMAKE_FETCH_CACHE_DIR > PREMAKE_CACHE_DIR > .premake/fetch_cache
+--
+-- @param options table|nil: Optional per-call options.
+-- @return string: Absolute path to cache root directory.
+---
 local function get_cache_root(options)
     -- 1. Per-call option override
     if options and options.cache_dir and type(options.cache_dir) == "string" and options.cache_dir ~= "" then
@@ -241,6 +289,13 @@ local function get_cache_root(options)
     return path.getabsolute(path.join(_WORKING_DIR or ".", ".premake", "fetch_cache"))
 end
 
+---
+-- Resolve the cache directory for a specific dependency or the cache root.
+--
+-- @param name string|nil: Dependency name, or nil/"all"/"*" for cache root.
+-- @param options table|nil: Optional fetch options.
+-- @return string: Absolute path to dependency cache directory.
+---
 local function get_cache_dir(name, options)
     local root = get_cache_root(options)
     if name and name ~= "" and name ~= true and name ~= "all" and name ~= "*" then

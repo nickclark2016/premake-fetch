@@ -1,4 +1,12 @@
+--
+-- tests/test_block_shielding.lua
+-- Unit tests for configuration isolation and block shielding of fetched projects.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_block_shielding")
+
 local p = premake
 local m = premake.modules.fetch
 

@@ -1,4 +1,12 @@
+--
+-- tests/test_git_sync.lua
+-- Unit tests for git shallow syncing, branches, tags, submodules, and commits.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_git_sync")
+
 local p = premake
 local m = premake.modules.fetch
 

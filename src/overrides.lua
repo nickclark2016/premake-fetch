@@ -1,12 +1,19 @@
 --
 -- src/overrides.lua
--- Solution folder grouping, configuration/platform matrix remapping & project overrides
+-- Solution folder grouping, configuration/platform matrix remapping & project overrides.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
 local p = premake
 local m = premake.modules.fetch
 
+---
+-- Normalize and compose hierarchical solution folder group path parts into a clean 'A/B/C' string.
+--
+-- @param ... string|nil: Variable list of group path components.
+-- @return string|nil: Combined normalized group path, or nil if empty.
+---
 local function normalize_group_path(...)
     local parts = {}
     local n = select("#", ...)
@@ -32,6 +39,13 @@ local function normalize_group_path(...)
     return table.concat(parts, "/")
 end
 
+---
+-- Apply solution folder group overrides or ambient workspace group nesting to a project.
+--
+-- @param prj table: Premake project object.
+-- @param options table|nil: Fetch options with group setting.
+-- @param ambient_host_group string|nil: Active ambient group in host workspace.
+---
 local function apply_project_group(prj, options, ambient_host_group)
     local override_group = options and options.group
     local internal_group = prj._internal_group or prj.group
@@ -46,6 +60,14 @@ local function apply_project_group(prj, options, ambient_host_group)
     prj.group = composed_group or ""
 end
 
+---
+-- Remap filter criteria words (e.g. 'configurations:Debug' -> 'configurations:Debug-x64') using a map table.
+--
+-- @param expr string: Raw filter term expression.
+-- @param map_table table: Mapping table of host value to dependency values.
+-- @param prefix string: Criteria category prefix ("configurations" | "platforms").
+-- @return string: Remapped filter expression string.
+---
 local function remap_filter_string(expr, map_table, prefix)
     if not map_table or type(expr) ~= "string" then
         return expr
@@ -109,6 +131,14 @@ local function remap_filter_string(expr, map_table, prefix)
     return table.concat(remapped_words, " or ")
 end
 
+---
+-- Remap configuration and platform filter criteria on a Premake block.
+--
+-- @param block table: Premake configuration block.
+-- @param config_map table|nil: Configurations mapping table.
+-- @param platform_map table|nil: Platforms mapping table.
+-- @return table: The block with remapped criteria terms.
+---
 local function remap_block_filters(block, config_map, platform_map)
     if not block then return block end
     if not config_map and not platform_map then return block end
@@ -146,6 +176,12 @@ local function remap_block_filters(block, config_map, platform_map)
     return block
 end
 
+---
+-- Apply configuration and platform matrix mappings across all blocks of a project.
+--
+-- @param prj table: Premake project object.
+-- @param options table|nil: Fetch options with config_map or platform_map.
+---
 local function apply_matrix_mapping(prj, options)
     local config_map = options and options.config_map
     local platform_map = options and options.platform_map
@@ -160,6 +196,16 @@ local function apply_matrix_mapping(prj, options)
     end
 end
 
+---
+-- Apply user configuration overrides, tags, solution folders, matrix remappings,
+-- warnings, and custom configuration callback functions to a lifted project.
+--
+-- @param prj table: Premake project object.
+-- @param options table|nil: Fetch options.
+-- @param dep_name string: Dependency name.
+-- @param host_workspace table: Active host workspace object.
+-- @param ambient_group string|nil: Host ambient solution group.
+---
 local function apply_project_overrides(prj, options, dep_name, host_workspace, ambient_group)
     -- 0. Mark project as fetched
     prj._is_fetched = true

@@ -1,4 +1,12 @@
+--
+-- tests/test_cli_controls.lua
+-- Unit tests for CLI flags (--fetch-offline, --fetch-clean, --fetch-update, etc.).
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_cli_controls")
+
 local p = premake
 local m = premake.modules.fetch
 

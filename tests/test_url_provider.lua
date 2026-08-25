@@ -1,4 +1,12 @@
+--
+-- tests/test_url_provider.lua
+-- Unit tests for the URL archive downloader and extractor provider.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_url_provider")
+
 local p = premake
 local m = premake.modules.fetch
 

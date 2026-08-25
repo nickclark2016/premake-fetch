@@ -1,4 +1,12 @@
+--
+-- tests/test_config_mapping.lua
+-- Unit tests for configuration and platform matrix remapping.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_config_mapping")
+
 local p = premake
 local m = premake.modules.fetch
 

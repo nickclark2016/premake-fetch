@@ -1,12 +1,22 @@
 --
 -- src/providers/git.lua
--- Git source provider implementation
+-- Git source provider implementation.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
 local p = premake
 local m = premake.modules.fetch
 
+---
+-- Fetch, clone, and synchronize a Git repository source.
+--
+-- @param name string: Dependency name.
+-- @param source table: Git source descriptor.
+-- @param options table: Fetch options.
+-- @param target_dir string: Destination cache directory.
+-- @return boolean, string: Success status and script file path or error message.
+---
 local function fetch_git_source(name, source, options, target_dir)
     -- Check if git is available
     local git_ok, git_ver_or_err = m.check_git_available()
@@ -46,7 +56,7 @@ local function fetch_git_source(name, source, options, target_dir)
             if os.isdir(target_dir) then
                 local ok, err = m.force_rmdir(target_dir)
                 if not ok then
-                    p.error("Failed to clean directory for fresh clone: " .. target_dir)
+                    return false, "Failed to clean directory for fresh clone: " .. target_dir .. (err and (" (" .. err .. ")") or "")
                 end
             end
             needs_clone = true
@@ -58,7 +68,7 @@ local function fetch_git_source(name, source, options, target_dir)
         if os.isdir(target_dir) then
             local ok, err = m.force_rmdir(target_dir)
             if not ok then
-                p.error("Failed to clean directory: " .. target_dir)
+                return false, "Failed to clean directory: " .. target_dir .. (err and (" (" .. err .. ")") or "")
             end
         end
         needs_clone = true

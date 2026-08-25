@@ -1,4 +1,12 @@
+--
+-- tests/test_target_filtering.lua
+-- Unit tests for target whitelisting, blacklisting, link pruning, and additive project unions.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_target_filtering")
+
 local p = premake
 local m = premake.modules.fetch
 

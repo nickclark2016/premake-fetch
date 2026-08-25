@@ -1,15 +1,19 @@
 --
 -- src/git.lua
--- Git execution, argument quoting, shallow checkout & synchronization engine
+-- Git execution, argument quoting, shallow checkout & synchronization engine.
+-- Author Nick Clark
 -- Copyright (c) 2026 Nick Clark and the Premake Project
 --
 
 local p = premake
 local m = premake.modules.fetch
 
+---
+-- Safely quote command-line arguments for the host platform shell (cmd.exe or POSIX sh).
 --
--- Safely quote command-line arguments for the host shell
---
+-- @param arg string: Raw argument string.
+-- @return string: Escaped and safely quoted argument.
+---
 local function git_quote_arg(arg)
     if type(arg) ~= "string" then
         arg = tostring(arg)
@@ -36,9 +40,14 @@ local function git_quote_arg(arg)
     end
 end
 
+---
+-- Execute a Git command, capturing combined stdout/stderr and evaluating exit status.
 --
--- Execute a git command, capturing combined output and evaluating exit status
---
+-- @param args table: Array of argument strings passed to Git.
+-- @param cwd string|nil: Working directory for Git execution.
+-- @param opts table|nil: Execution options (e.g. verbose).
+-- @return boolean, string, string: Success status, error/output string, clean output string.
+---
 local function git_exec(args, cwd, opts)
     opts = opts or {}
     local quoted_args = {}
@@ -102,6 +111,11 @@ end
 local _git_available = nil
 local _git_version_err = nil
 
+---
+-- Check if Git CLI binary is available on the current system.
+--
+-- @return boolean, string|nil: True if available, or false and version error.
+---
 local function check_git_available()
     if _git_available == nil then
         local git_ok, git_ver_or_err = git_exec({"--version"})
@@ -111,6 +125,13 @@ local function check_git_available()
     return _git_available, _git_version_err
 end
 
+---
+-- Determine whether git submodule synchronization is enabled for this source.
+--
+-- @param options table|nil: Fetch options.
+-- @param source table|nil: Dependency source descriptor.
+-- @return boolean: True if submodules should be cloned and updated.
+---
 local function is_submodules_enabled(options, source)
     if options and options.submodules ~= nil then
         return options.submodules ~= false
@@ -124,6 +145,14 @@ local function is_submodules_enabled(options, source)
     return true
 end
 
+---
+-- Synchronize git submodules recursively within a cloned repository.
+--
+-- @param target_dir string: Cloned repository root path.
+-- @param options table: Fetch options.
+-- @param source table: Dependency source descriptor.
+-- @return boolean, string|nil: Success status, or false and error message.
+---
 local function sync_git_submodules(target_dir, options, source)
     -- Check if submodules are disabled by user
     if not is_submodules_enabled(options, source) then
@@ -162,10 +191,25 @@ local function sync_git_submodules(target_dir, options, source)
     return true, nil
 end
 
+---
+-- Check if a cloned repository is shallow.
+--
+-- @param target_dir string: Repository directory.
+-- @return boolean: True if repository contains .git/shallow.
+---
 local function is_shallow_repo(target_dir)
     return os.isfile(path.join(target_dir, ".git", "shallow"))
 end
 
+---
+-- Checkout a Git tag in an existing repository, fetching if necessary.
+--
+-- @param target_dir string: Target repository path.
+-- @param tag_name string: Tag identifier.
+-- @param opts table: Synchronization options.
+-- @param name string: Dependency name.
+-- @return boolean, string|nil: True if successfully checked out, or false and error message.
+---
 local function checkout_git_tag(target_dir, tag_name, opts, name)
     if opts and opts.is_offline then
         local ok_tag, tag_sha = git_exec({"rev-parse", "--verify", "refs/tags/" .. tag_name .. "^{commit}"}, target_dir, opts)
@@ -241,6 +285,15 @@ local function checkout_git_tag(target_dir, tag_name, opts, name)
     return true, nil
 end
 
+---
+-- Checkout a specific Git commit SHA in a repository, fetching shallowly if needed.
+--
+-- @param target_dir string: Repository directory.
+-- @param commit_sha string: 40-character commit hash or prefix.
+-- @param opts table: Synchronization options.
+-- @param name string: Dependency name.
+-- @return boolean, string|nil: Success status, or false and error message.
+---
 local function checkout_git_commit(target_dir, commit_sha, opts, name)
     if opts and opts.is_offline then
         local cat_ok, _ = git_exec({"cat-file", "-e", commit_sha .. "^{commit}"}, target_dir, opts)
@@ -298,6 +351,18 @@ local function checkout_git_commit(target_dir, commit_sha, opts, name)
     return true, nil
 end
 
+---
+-- Synchronize a Git repository branch, shallow cloning if needed or updating to remote HEAD.
+--
+-- @param name string: Dependency name.
+-- @param target_dir string: Local repository cache path.
+-- @param branch_name string|nil: Target branch name.
+-- @param remote_url string: Remote repository URL.
+-- @param needs_clone boolean: True if directory needs fresh clone.
+-- @param opts table: Synchronization options.
+-- @param source table: Dependency source descriptor.
+-- @return boolean, string|nil: Success status, or false and error message.
+---
 local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_clone, opts, source)
     if opts and opts.is_offline then
         if needs_clone then
@@ -411,6 +476,18 @@ local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_
     end
 end
 
+---
+-- Synchronize a Git tag, shallow cloning if needed or checking out existing tag.
+--
+-- @param name string: Dependency name.
+-- @param target_dir string: Local repository cache path.
+-- @param tag_name string: Git tag name.
+-- @param remote_url string: Remote repository URL.
+-- @param needs_clone boolean: True if fresh clone is needed.
+-- @param opts table: Synchronization options.
+-- @param source table: Dependency source descriptor.
+-- @return boolean, string|nil: Success status, or false and error message.
+---
 local function sync_git_tag(name, target_dir, tag_name, remote_url, needs_clone, opts, source)
     if needs_clone then
         if opts and opts.is_offline then
@@ -431,6 +508,18 @@ local function sync_git_tag(name, target_dir, tag_name, remote_url, needs_clone,
     return checkout_git_tag(target_dir, tag_name, opts, name)
 end
 
+---
+-- Synchronize a specific Git commit SHA.
+--
+-- @param name string: Dependency name.
+-- @param target_dir string: Local repository cache path.
+-- @param commit_sha string: Commit SHA hash.
+-- @param remote_url string: Remote repository URL.
+-- @param needs_clone boolean: True if fresh clone is needed.
+-- @param opts table: Synchronization options.
+-- @param source table: Dependency source descriptor.
+-- @return boolean, string|nil: Success status, or false and error message.
+---
 local function sync_git_commit(name, target_dir, commit_sha, remote_url, needs_clone, opts, source)
     if needs_clone then
         if opts and opts.is_offline then

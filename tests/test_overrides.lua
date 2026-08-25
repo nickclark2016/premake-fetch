@@ -1,4 +1,12 @@
+--
+-- tests/test_overrides.lua
+-- Unit tests for configuration callbacks, warning overrides, and project tagging.
+-- Author Nick Clark
+-- Copyright (c) 2026 Nick Clark and the Premake Project
+--
+
 local suite = test.declare("fetch_overrides")
+
 local p = premake
 
 local function find_block_field(prj, field_name)
