@@ -102,7 +102,8 @@ Integrity can be validated using `sha256`, `sha1`, or `md5` fields:
 ### Cache Stamp & Auto-Flattening
 
 - **`.fetch_stamp`**: Stores downloaded URL and verified hashes. Future builds instantly reuse extracted directories without hitting network or disk re-extraction.
-- **Auto Root Directory Flattening**: Archive distributions containing a single top-level directory (e.g. `zlib-1.3.1/...`) have their internal contents automatically flattened into the dependency root so `include` and `targetdir` paths remain predictable.
+- **Auto Root Directory Flattening**: Archive distributions containing a single top-level directory (e.g. `package-1.0.0/...`) have their internal contents automatically flattened into the dependency root so `include` and `targetdir` paths remain predictable.
+
 
 ---
 

@@ -251,11 +251,12 @@ end
 -- into the active Premake workspace context.
 --
 -- Signature 1: fetch(name, source, [options])
---   fetch("glfw", { git = "https://github.com/glfw/glfw.git", tag = "3.4" }, { group = "ThirdParty" })
+--   fetch("graphics_lib", { git = "https://github.com/example-org/example-repo.git", tag = "v1.2.0" }, { group = "ThirdParty" })
 --
 -- Signature 2: fetch({ name = "...", git = "...", ... })
---   fetch({ name = "miniz", path = "./vendor/miniz", targets = { "miniz" } })
+--   fetch({ name = "compression_lib", path = "./vendor/compression_lib", targets = { "compression_lib" } })
 --
+
 -- @param name_or_args string|table: Dependency name string or combined configuration table.
 -- @param source table|nil: Source specification (git, path/local, url).
 -- @param options table|nil: Configuration options (targets, exclude, group, inherit, config_map, warnings, etc.).

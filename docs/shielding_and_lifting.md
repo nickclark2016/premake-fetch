@@ -24,11 +24,11 @@ To solve this, `src/sandbox.lua` constructs a sandboxed environment for every fe
 External repositories usually define a standalone `workspace` so they can be generated and tested independently:
 
 ```lua
--- third_party/glfw/premake5.lua
-workspace "GLFW"
+-- third_party/graphics_lib/premake5.lua
+workspace "GraphicsLib"
     configurations { "Debug", "Release" }
 
-    project "glfw"
+    project "graphics_lib"
         kind "StaticLib"
         language "C"
         files { "src/**.c" }
@@ -40,18 +40,18 @@ When included in a host application workspace, having multiple independent works
 sequenceDiagram
     participant Host as Host Workspace ("EngineApp")
     participant Lifter as Lifting Engine
-    participant Dep as Dependency Workspace ("GLFW")
+    participant Dep as Dependency Workspace ("GraphicsLib")
 
-    Lifter->>Dep: Discover projects ("glfw") and usages ("glfw_usage")
-    Lifter->>Host: Transfer usages (Host.usages["glfw_usage"] = usage)
-    Lifter->>Host: Transfer projects (Host.projects["glfw"] = prj)
-    Lifter->>Dep: Remove transient workspace "GLFW" from global workspace table
+    Lifter->>Dep: Discover projects ("graphics_lib") and usages ("graphics_lib_usage")
+    Lifter->>Host: Transfer usages (Host.usages["graphics_lib_usage"] = usage)
+    Lifter->>Host: Transfer projects (Host.projects["graphics_lib"] = prj)
+    Lifter->>Dep: Remove transient workspace "GraphicsLib" from global workspace table
     Lifter->>Host: Reactivate "EngineApp" container context
 ```
 
 ### Usage Lifting
 
-If the dependency defines usage requirements via Premake usages (`usage "glfw"`), these usages are lifted directly onto the host workspace so host projects can consume them via `uses { "glfw" }`.
+If the dependency defines usage requirements via Premake usages (`usage "graphics_lib"`), these usages are lifted directly onto the host workspace so host projects can consume them via `uses { "graphics_lib" }`.
 
 ---
 
@@ -101,10 +101,11 @@ Dependencies often contain auxiliary projects (samples, benchmarks, tests) that 
 
 - **Filtering Options**:
   ```lua
-  fetch("box2d", { git = "https://github.com/erincatto/box2d.git" }, {
-      targets = { "box2d" },              -- Only lift the main library
+  fetch("physics_lib", { git = "https://github.com/example-org/example-repo.git" }, {
+      targets = { "physics_lib" },          -- Only lift the main library
       exclude = { "*unit_test*", "*demo*" } -- Exclude test and demo projects
   })
   ```
-- **Link Pruning**: If an included project has internal links or dependencies (`links { "box2d_tests" }`) to an excluded project, the dead link references are automatically pruned with a warning.
+- **Link Pruning**: If an included project has internal links or dependencies (`links { "physics_tests" }`) to an excluded project, the dead link references are automatically pruned with a warning.
 - **Additive Unions Across Consumers**: If Consumer A requests `targets = { "core" }` and later Consumer B requests `targets = { "core", "network" }`, the lifting engine additively lifts `"network"` and automatically restores previously pruned links without re-fetching or re-executing the dependency.
+

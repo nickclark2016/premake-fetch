@@ -19,7 +19,7 @@ local exports = fetch(name, source, options)
 -- Signature 2: Single Configuration Table
 local exports = fetch({
     name = "dependency_name",
-    git = "https://github.com/org/repo.git", -- or path = "...", url = "..."
+    git = "https://github.com/example-org/example-repo.git", -- or path = "...", url = "..."
     tag = "v1.0.0",
     group = "Vendor",
     -- other options
@@ -44,34 +44,35 @@ local exports = fetch({
 
 ```lua
 -- Option A: Table with url, branch, tag, or commit
-fetch("glfw", {
+fetch("graphics_lib", {
     git = {
-        url = "https://github.com/glfw/glfw.git",
-        tag = "3.4",           -- Git tag name
-        -- branch = "master",  -- Git branch name (defaults to default remote branch)
+        url = "https://github.com/example-org/example-repo.git",
+        tag = "v1.2.0",        -- Git tag name
+        -- branch = "main",    -- Git branch name (defaults to default remote branch)
         -- commit = "abc1234", -- Specific git commit SHA (forces exact checkout)
         -- submodules = false  -- Set false to disable recursive submodule sync
     }
 })
 
 -- Option B: Flat string or flat keys
-fetch("glfw", {
-    git = "https://github.com/glfw/glfw.git",
-    tag = "3.4"
+fetch("graphics_lib", {
+    git = "https://github.com/example-org/example-repo.git",
+    tag = "v1.2.0"
 })
 ```
 
 ### URL / Archive Source
 
 ```lua
-fetch("miniz", {
-    url = "https://github.com/richgel999/miniz/archive/refs/tags/3.0.2.zip",
+fetch("compression_lib", {
+    url = "https://example.com/example/path/archive.zip",
     sha256 = "6b81a8ab45e347963d3c8c2fa8ab558e8ee08c49e29a99787e2b17f54c9c7bf5", -- optional integrity checksum
     -- sha1 = "...",
     -- md5 = "...",
     -- headers = { ["Authorization"] = "Bearer token" }
 })
 ```
+
 
 ### Local Path Source
 
@@ -109,7 +110,7 @@ fetch("core_utils", {
 ### `fetch.get(name)`
 Retrieves the exports table of a previously fetched dependency.
 ```lua
-local glfw = fetch.get("glfw")
+local graphics = fetch.get("graphics_lib")
 ```
 
 ### `fetch.graph()`
@@ -124,14 +125,14 @@ end
 ### `fetch.clean_cache([target], [options])`
 Purges cached dependencies from disk.
 ```lua
-fetch.clean_cache("glfw") -- Purge single dependency
-fetch.clean_cache()       -- Purge entire root fetch cache
+fetch.clean_cache("graphics_lib") -- Purge single dependency
+fetch.clean_cache()               -- Purge entire root fetch cache
 ```
 
 ### `fetch.get_cache_dir([name], [options])`
 Returns the absolute path to a dependency's cache folder.
 ```lua
-local dir = fetch.get_cache_dir("glfw")
+local dir = fetch.get_cache_dir("graphics_lib")
 ```
 
 ### `fetch.get_cache_root([options])`
@@ -154,7 +155,8 @@ Returns `true` if force update is enabled for the specified dependency.
 | :--- | :--- | :--- | :--- |
 | `--fetch-offline` | *(flag)* | Disables all network access; requires dependencies to be cached locally. | `premake5 vs2022 --fetch-offline` |
 | `--no-fetch` | *(flag)* | Alias for `--fetch-offline`. | `premake5 vs2022 --no-fetch` |
-| `--fetch-update` | `[all \| name]` | Force updates all or specific dependencies from remotes. | `premake5 gmake2 --fetch-update=glfw` |
+| `--fetch-update` | `[all \| name]` | Force updates all or specific dependencies from remotes. | `premake5 gmake2 --fetch-update=graphics_lib` |
 | `--fetch-force` | `[all \| name]` | Alias for `--fetch-update`. | `premake5 gmake2 --fetch-force` |
 | `--fetch-clean` | `[all \| name]` | Purges cache folders before executing dependency resolution. | `premake5 vs2022 --fetch-clean=all` |
 | `--fetch-cache-dir` | `<path>` | Customizes root dependency cache directory. | `premake5 vs2022 --fetch-cache-dir=D:/shared_cache` |
+

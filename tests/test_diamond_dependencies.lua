@@ -79,40 +79,40 @@ end
 
 function suite.minorPatchMismatchSatisfiesWhenLoadedIsHigher()
     -- Simulate existing loaded source at v1.4.1
-    m._sources["zlib"] = {
+    m._sources["example_dep"] = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.4.1"
     }
-    m.registry["zlib"] = { version = "1.4.1", lib_path = "lib/zlib.lib" }
+    m.registry["example_dep"] = { version = "1.4.1", lib_path = "lib/example_dep.lib" }
 
     local requested_source = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.2.0"
     }
 
-    local res = m.resolve_semver_conflict("zlib", m._sources["zlib"], requested_source, {}, "Engine")
+    local res = m.resolve_semver_conflict("example_dep", m._sources["example_dep"], requested_source, {}, "Engine")
     test.isnotnil(res)
     test.isequal("1.4.1", res.version)
 end
 
 function suite.minorPatchMismatchEmitsUpgradeNoticeWhenLoadedIsLower()
     -- Simulate existing loaded source at v1.2.0
-    m._sources["zlib"] = {
+    m._sources["example_dep"] = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.2.0"
     }
-    m.registry["zlib"] = { version = "1.2.0", lib_path = "lib/zlib.lib" }
+    m.registry["example_dep"] = { version = "1.2.0", lib_path = "lib/example_dep.lib" }
 
     local requested_source = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.4.1"
     }
 
-    local res = m.resolve_semver_conflict("zlib", m._sources["zlib"], requested_source, {}, "Renderer")
+    local res = m.resolve_semver_conflict("example_dep", m._sources["example_dep"], requested_source, {}, "Renderer")
     test.isnotnil(res)
     test.isequal("1.2.0", res.version)
 end
@@ -121,14 +121,14 @@ function suite.stableVersionSatisfiesPreRelease()
     -- Stable v1.2.0 loaded first
     m._sources["my_dep"] = {
         type = "git",
-        url = "https://example.com/repo",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.2.0"
     }
     m.registry["my_dep"] = { version = "1.2.0" }
 
     local requested_source = {
         type = "git",
-        url = "https://example.com/repo",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.2.0-beta.1"
     }
 
@@ -142,25 +142,25 @@ end
 -- ============================================================================
 
 function suite.majorMismatchThrowsFatalErrorByDefault()
-    m._sources["zlib"] = {
+    m._sources["example_dep"] = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.2.11"
     }
-    m.registry["zlib"] = { version = "1.2.11" }
+    m.registry["example_dep"] = { version = "1.2.11" }
 
     local requested_source = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v2.0.1"
     }
 
     local ok, err = pcall(function()
-        m.resolve_semver_conflict("zlib", m._sources["zlib"], requested_source, {}, "RendererModule")
+        m.resolve_semver_conflict("example_dep", m._sources["example_dep"], requested_source, {}, "RendererModule")
     end)
 
     test.isfalse(ok)
-    test.isnotnil(string.find(err, "SemVer Major Version Mismatch for dependency 'zlib'", 1, true))
+    test.isnotnil(string.find(err, "SemVer Major Version Mismatch for dependency 'example_dep'", 1, true))
     test.isnotnil(string.find(err, "Loaded version: 1.2.11", 1, true))
     test.isnotnil(string.find(err, "Requested version: 2.0.1 (by 'RendererModule')", 1, true))
     test.isnotnil(string.find(err, "Major versions contain breaking API/ABI changes.", 1, true))
@@ -172,21 +172,21 @@ end
 -- ============================================================================
 
 function suite.majorMismatchAllowedWithForceLatestOption()
-    m._sources["zlib"] = {
+    m._sources["example_dep"] = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.2.11"
     }
-    m.registry["zlib"] = { version = "1.2.11" }
+    m.registry["example_dep"] = { version = "1.2.11" }
 
     local requested_source = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v2.0.1"
     }
 
     local ok, res = pcall(function()
-        return m.resolve_semver_conflict("zlib", m._sources["zlib"], requested_source, { force_latest = true }, "RendererModule")
+        return m.resolve_semver_conflict("example_dep", m._sources["example_dep"], requested_source, { force_latest = true }, "RendererModule")
     end)
 
     test.istrue(ok)
@@ -195,21 +195,21 @@ function suite.majorMismatchAllowedWithForceLatestOption()
 end
 
 function suite.majorMismatchAllowedWithVersionPolicyLatest()
-    m._sources["zlib"] = {
+    m._sources["example_dep"] = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.2.11"
     }
-    m.registry["zlib"] = { version = "1.2.11" }
+    m.registry["example_dep"] = { version = "1.2.11" }
 
     local requested_source = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v2.0.1"
     }
 
     local ok, res = pcall(function()
-        return m.resolve_semver_conflict("zlib", m._sources["zlib"], requested_source, { version_policy = "latest" }, "RendererModule")
+        return m.resolve_semver_conflict("example_dep", m._sources["example_dep"], requested_source, { version_policy = "latest" }, "RendererModule")
     end)
 
     test.istrue(ok)
@@ -220,21 +220,21 @@ end
 function suite.majorMismatchAllowedWithCLIFetchForceLatestFlag()
     _OPTIONS["fetch-force-latest"] = true
 
-    m._sources["zlib"] = {
+    m._sources["example_dep"] = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.2.11"
     }
-    m.registry["zlib"] = { version = "1.2.11" }
+    m.registry["example_dep"] = { version = "1.2.11" }
 
     local requested_source = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v2.0.1"
     }
 
     local ok, res = pcall(function()
-        return m.resolve_semver_conflict("zlib", m._sources["zlib"], requested_source, {}, "RendererModule")
+        return m.resolve_semver_conflict("example_dep", m._sources["example_dep"], requested_source, {}, "RendererModule")
     end)
 
     test.istrue(ok)
@@ -247,45 +247,45 @@ end
 -- ============================================================================
 
 function suite.strictModeFailsOnPatchDifference()
-    m._sources["zlib"] = {
+    m._sources["example_dep"] = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.2.0"
     }
-    m.registry["zlib"] = { version = "1.2.0" }
+    m.registry["example_dep"] = { version = "1.2.0" }
 
     local requested_source = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.2.1"
     }
 
     local ok, err = pcall(function()
-        m.resolve_semver_conflict("zlib", m._sources["zlib"], requested_source, { version_policy = "error" }, "StrictCaller")
+        m.resolve_semver_conflict("example_dep", m._sources["example_dep"], requested_source, { version_policy = "error" }, "StrictCaller")
     end)
 
     test.isfalse(ok)
-    test.isnotnil(string.find(err, "Version conflict for dependency 'zlib' (strict mode enabled)", 1, true))
+    test.isnotnil(string.find(err, "Version conflict for dependency 'example_dep' (strict mode enabled)", 1, true))
     test.isnotnil(string.find(err, "Loaded version: 1.2.0", 1, true))
     test.isnotnil(string.find(err, "Requested version: 1.2.1 (by 'StrictCaller')", 1, true))
 end
 
 function suite.strictModePassesOnIdenticalSemVer()
-    m._sources["zlib"] = {
+    m._sources["example_dep"] = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.2.0"
     }
-    m.registry["zlib"] = { version = "1.2.0" }
+    m.registry["example_dep"] = { version = "1.2.0" }
 
     local requested_source = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "1.2.0"
     }
 
     local ok, res = pcall(function()
-        return m.resolve_semver_conflict("zlib", m._sources["zlib"], requested_source, { version_policy = "error" }, "StrictCaller")
+        return m.resolve_semver_conflict("example_dep", m._sources["example_dep"], requested_source, { version_policy = "error" }, "StrictCaller")
     end)
 
     test.istrue(ok)
@@ -298,21 +298,21 @@ end
 -- ============================================================================
 
 function suite.firstModeSilentlyReusesLoadedAcrossMajorMismatch()
-    m._sources["zlib"] = {
+    m._sources["example_dep"] = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.0.0"
     }
-    m.registry["zlib"] = { version = "1.0.0" }
+    m.registry["example_dep"] = { version = "1.0.0" }
 
     local requested_source = {
         type = "git",
-        url = "https://github.com/madler/zlib",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v3.0.0"
     }
 
     local ok, res = pcall(function()
-        return m.resolve_semver_conflict("zlib", m._sources["zlib"], requested_source, { version_policy = "first" }, "Caller")
+        return m.resolve_semver_conflict("example_dep", m._sources["example_dep"], requested_source, { version_policy = "first" }, "Caller")
     end)
 
     test.istrue(ok)
@@ -327,14 +327,14 @@ end
 function suite.nonSemVerBranchMismatchWarnsAndReusesLoadedByDefault()
     m._sources["git_dep"] = {
         type = "git",
-        url = "https://example.com/repo",
+        url = "https://github.com/example-org/example-repo.git",
         branch = "main"
     }
     m.registry["git_dep"] = { branch = "main" }
 
     local requested_source = {
         type = "git",
-        url = "https://example.com/repo",
+        url = "https://github.com/example-org/example-repo.git",
         branch = "develop"
     }
 
@@ -350,14 +350,14 @@ end
 function suite.nonSemVerBranchMismatchFailsInStrictMode()
     m._sources["git_dep"] = {
         type = "git",
-        url = "https://example.com/repo",
+        url = "https://github.com/example-org/example-repo.git",
         branch = "main"
     }
     m.registry["git_dep"] = { branch = "main" }
 
     local requested_source = {
         type = "git",
-        url = "https://example.com/repo",
+        url = "https://github.com/example-org/example-repo.git",
         branch = "develop"
     }
 
@@ -378,7 +378,7 @@ function suite.heterogeneousSourceMismatchWarnsAndReusesByDefault()
 
     local requested_source = {
         type = "git",
-        url = "https://example.com/mixed.git",
+        url = "https://github.com/example-org/example-repo.git",
         tag = "v1.0.0"
     }
 
@@ -390,6 +390,7 @@ function suite.heterogeneousSourceMismatchWarnsAndReusesByDefault()
     test.isnotnil(res)
     test.isequal("local", res.origin)
 end
+
 
 -- ============================================================================
 -- 8. Diamond Dependency Resolution in Integrated Workspace

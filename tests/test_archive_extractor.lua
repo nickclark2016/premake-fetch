@@ -124,12 +124,13 @@ function suite.extractZipFallsBackToTarWhenBuiltinFails()
         return 0
     end
 
-    local ok, err = m.extract_archive("cache/zlib.zip", "cache/zlib")
+    local ok, err = m.extract_archive("cache/archive.zip", "cache/archive")
     test.istrue(ok)
     test.isnil(err)
     test.isequal(1, #executed_cmds)
-    test.isnotnil(executed_cmds[1]:find('tar -xf "cache/zlib.zip" -C "cache/zlib"', 1, true))
+    test.isnotnil(executed_cmds[1]:find('tar -xf "cache/archive.zip" -C "cache/archive"', 1, true))
 end
+
 
 function suite.extractZipWindowsFallsBackToPowershellWhenNoTar()
     p.zip = nil

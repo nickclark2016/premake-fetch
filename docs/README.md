@@ -40,22 +40,23 @@ workspace "MyEngine"
     platforms { "x64" }
 
     -- 1. Fetch a remote Git repository (shallow clone pinned to a tag)
-    local glfw = fetch("glfw", {
-        git = "https://github.com/glfw/glfw.git",
-        tag = "3.4"
+    local graphics_lib = fetch("graphics_lib", {
+        git = "https://github.com/example-org/example-repo.git",
+        tag = "v1.2.0"
     }, {
         group = "ThirdParty",
         warnings = "Off"
     })
 
     -- 2. Fetch a remote archive with SHA-256 integrity verification
-    local miniz = fetch("miniz", {
-        url = "https://github.com/richgel999/miniz/archive/refs/tags/3.0.2.zip",
+    local compression_lib = fetch("compression_lib", {
+        url = "https://example.com/example/path/archive.zip",
         sha256 = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
     }, {
         group = "ThirdParty/Compression",
-        targets = { "miniz" }
+        targets = { "compression_lib" }
     })
+
 
     -- 3. Fetch a local path dependency
     local core_utils = fetch("core_utils", {
@@ -68,5 +69,5 @@ workspace "MyEngine"
         language "C++"
         targetdir "bin/%{cfg.buildcfg}"
         files { "src/**.cpp" }
-        links { "glfw", "miniz" }
+        links { "graphics_lib", "compression_lib", "core_utils" }
 ```
