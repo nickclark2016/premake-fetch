@@ -17,6 +17,34 @@ if newoption then
     }
 
     newoption {
+        trigger = "fetch-offline",
+        description = "Disable all network operations; fail if dependencies are not cached locally"
+    }
+
+    newoption {
+        trigger = "no-fetch",
+        description = "Alias for --fetch-offline"
+    }
+
+    newoption {
+        trigger = "fetch-update",
+        value = "NAME[,NAME...]",
+        description = "Force update remote dependencies (all, or comma-separated dependency names)"
+    }
+
+    newoption {
+        trigger = "fetch-force",
+        value = "NAME[,NAME...]",
+        description = "Alias for --fetch-update"
+    }
+
+    newoption {
+        trigger = "fetch-clean",
+        value = "NAME[,NAME...]",
+        description = "Purge fetch cache (all, or comma-separated dependency names)"
+    }
+
+    newoption {
         trigger = "test-all",
         description = "Run all unit tests, including slower network and I/O"
     }
@@ -25,6 +53,17 @@ if newoption then
         trigger = "test-only",
         value = "suite[.test]",
         description = "When testing, run only the specified suite or test"
+    }
+end
+
+if newaction then
+    newaction {
+        trigger = "fetch-clean",
+        description = "Purge premake-fetch cache directories",
+        execute = function()
+            local target = _OPTIONS and _OPTIONS["fetch-clean"]
+            m.clean_cache(target)
+        end
     }
 end
 

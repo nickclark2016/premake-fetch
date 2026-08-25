@@ -7,13 +7,163 @@
 local p = premake
 local m = premake.modules.fetch
 
-function m.get_cache_dir()
-    return path.join(_WORKING_DIR, ".premake", "fetch_cache")
+local function parse_target_list(input)
+    if not input or input == "" or input == true then
+        return nil
+    end
+    if type(input) == "table" then
+        local result = {}
+        for _, item in ipairs(input) do
+            if type(item) == "string" then
+                for sub in item:gmatch("[^,;%s]+") do
+                    table.insert(result, sub)
+                end
+            end
+        end
+        return result
+    end
+    if type(input) == "string" then
+        local result = {}
+        for item in input:gmatch("[^,;%s]+") do
+            table.insert(result, item)
+        end
+        return result
+    end
+    return { tostring(input) }
+end
+
+m.parse_target_list = parse_target_list
+
+function m.get_cache_dir(name, options)
+    local root = path.join(_WORKING_DIR, ".premake", "fetch_cache")
+    if name and name ~= "" and name ~= true and name ~= "all" and name ~= "*" then
+        return path.join(root, name)
+    end
+    return root
+end
+
+function m.is_offline(options)
+    if _OPTIONS then
+        if _OPTIONS["fetch-offline"] ~= nil and _OPTIONS["fetch-offline"] ~= false then
+            return true
+        end
+        if _OPTIONS["no-fetch"] ~= nil and _OPTIONS["no-fetch"] ~= false then
+            return true
+        end
+    end
+    if options and options.offline ~= nil then
+        return options.offline == true
+    end
+    return m.offline == true
+end
+
+function m.is_force_update(name, options)
+    if _OPTIONS then
+        local upd = _OPTIONS["fetch-update"]
+        if upd == nil then
+            upd = _OPTIONS["fetch-force"]
+        end
+        if upd ~= nil and upd ~= false then
+            if upd == "" or upd == true or tostring(upd):lower() == "all" or upd == "*" then
+                return true
+            end
+            local targets = parse_target_list(upd)
+            if targets then
+                for _, t in ipairs(targets) do
+                    if t == name or t:lower() == "all" or t == "*" then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    if options and (options.force == true or options.update == true) then
+        return true
+    end
+    return false
+end
+
+function m.clean_cache(target_name, options)
+    local root_cache = m.get_cache_dir(nil, options)
+    local targets = parse_target_list(target_name)
+
+    if not targets or #targets == 0 then
+        if os.isdir(root_cache) then
+            local ok, err = m.force_rmdir(root_cache)
+            if not ok then
+                p.error("Failed to clean fetch cache directory: " .. root_cache .. "\n" .. tostring(err))
+            end
+        end
+        if p.info then
+            p.info("[fetch] Purged complete fetch cache: %s", root_cache)
+        else
+            print(string.format("[fetch] Purged complete fetch cache: %s", root_cache))
+        end
+    else
+        for _, name in ipairs(targets) do
+            if name:lower() == "all" or name == "*" then
+                if os.isdir(root_cache) then
+                    local ok, err = m.force_rmdir(root_cache)
+                    if not ok then
+                        p.error("Failed to clean fetch cache directory: " .. root_cache .. "\n" .. tostring(err))
+                    end
+                end
+                if p.info then
+                    p.info("[fetch] Purged complete fetch cache: %s", root_cache)
+                else
+                    print(string.format("[fetch] Purged complete fetch cache: %s", root_cache))
+                end
+            else
+                local dep_cache = m.get_cache_dir(name, options)
+                if os.isdir(dep_cache) then
+                    local ok, err = m.force_rmdir(dep_cache)
+                    if not ok then
+                        p.error("Failed to clean cache for '" .. name .. "': " .. dep_cache .. "\n" .. tostring(err))
+                    end
+                end
+                if p.info then
+                    p.info("[fetch] Purged cache for dependency '%s': %s", name, dep_cache)
+                else
+                    print(string.format("[fetch] Purged cache for dependency '%s': %s", name, dep_cache))
+                end
+            end
+        end
+    end
 end
 
 function m._execute_fetch(name, source, options, caller_dir)
     local caller_name = (options and options._caller_name) or (#m._fetch_stack > 0 and m._fetch_stack[#m._fetch_stack]) or "host"
     local effective_options = m.cascade_parent_options(options)
+
+    if m.is_offline(effective_options) and m.is_force_update(name, effective_options) then
+        error(string.format("Conflicting fetch options: Cannot force update dependency '%s' while offline mode is active.", name), 0)
+    end
+
+    if _OPTIONS and _OPTIONS["fetch-clean"] ~= nil then
+        local clean_val = _OPTIONS["fetch-clean"]
+        if clean_val == "" or clean_val == true or tostring(clean_val):lower() == "all" or clean_val == "*" then
+            if not m._root_cache_cleaned then
+                m.clean_cache(nil, effective_options)
+                m._root_cache_cleaned = true
+            end
+        else
+            local targets = parse_target_list(clean_val)
+            if targets then
+                for _, t in ipairs(targets) do
+                    if t == name then
+                        m.clean_cache(name, effective_options)
+                        break
+                    elseif t:lower() == "all" or t == "*" then
+                        if not m._root_cache_cleaned then
+                            m.clean_cache(nil, effective_options)
+                            m._root_cache_cleaned = true
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
 
     local CACHE_DIR = m.get_cache_dir()
     local target_dir = path.join(CACHE_DIR, name)
@@ -125,7 +275,10 @@ end
 _G.fetch = setmetatable({
     get = m.get,
     graph = m.get_graph,
-    registry = m.registry
+    registry = m.registry,
+    clean_cache = m.clean_cache,
+    is_offline = m.is_offline,
+    is_force_update = m.is_force_update
 }, {
     __call = function(self, ...)
         return fetch_fn(...)

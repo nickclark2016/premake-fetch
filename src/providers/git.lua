@@ -14,9 +14,12 @@ local function fetch_git_source(name, source, options, target_dir)
         return false, "Git is not available on this system:\n" .. tostring(git_ver_or_err)
     end
 
+    local is_offline = m.is_offline(options)
+    local is_force = m.is_force_update(name, options)
+
     local parent_dir = path.getdirectory(target_dir)
     local cache_created, cache_create_err = os.mkdir(parent_dir)
-    if not cache_created and cache_create_err then
+    if not cache_created and cache_create_err and not os.isdir(parent_dir) then
         return false, "Failed to create fetch cache directory: " .. cache_create_err
     end
 
@@ -36,6 +39,9 @@ local function fetch_git_source(name, source, options, target_dir)
         cur_remote_url = remote_ok and cur_remote_url or ""
 
         if m.normalize_url(cur_remote_url) ~= m.normalize_url(remote_url) then
+            if is_offline then
+                return false, string.format("Offline mode active: dependency '%s' is not cached locally.", name)
+            end
             -- Remote changed; clean out target directory for fresh clone
             if os.isdir(target_dir) then
                 local ok, err = m.force_rmdir(target_dir)
@@ -46,6 +52,9 @@ local function fetch_git_source(name, source, options, target_dir)
             needs_clone = true
         end
     else
+        if is_offline then
+            return false, string.format("Offline mode active: dependency '%s' is not cached locally.", name)
+        end
         if os.isdir(target_dir) then
             local ok, err = m.force_rmdir(target_dir)
             if not ok then
@@ -55,22 +64,31 @@ local function fetch_git_source(name, source, options, target_dir)
         needs_clone = true
     end
 
+    local opts_with_flags = {}
+    if options then
+        for k, v in pairs(options) do opts_with_flags[k] = v end
+    end
+    opts_with_flags.is_offline = is_offline
+    opts_with_flags.is_force = is_force
+
     local ok, err
     if git_info.tag ~= nil then
-        ok, err = m.sync_git_tag(name, target_dir, git_info.tag, remote_url, needs_clone, options, source)
+        ok, err = m.sync_git_tag(name, target_dir, git_info.tag, remote_url, needs_clone, opts_with_flags, source)
     elseif git_info.commit ~= nil then
-        ok, err = m.sync_git_commit(name, target_dir, git_info.commit, remote_url, needs_clone, options, source)
+        ok, err = m.sync_git_commit(name, target_dir, git_info.commit, remote_url, needs_clone, opts_with_flags, source)
     else
-        ok, err = m.sync_git_branch(name, target_dir, git_info.branch, remote_url, needs_clone, options, source)
+        ok, err = m.sync_git_branch(name, target_dir, git_info.branch, remote_url, needs_clone, opts_with_flags, source)
     end
 
     if not ok then
         return false, err
     end
 
-    local sub_ok, sub_err = m.sync_git_submodules(target_dir, options, source)
-    if not sub_ok then
-        return false, sub_err
+    if not is_offline then
+        local sub_ok, sub_err = m.sync_git_submodules(target_dir, opts_with_flags, source)
+        if not sub_ok then
+            return false, sub_err
+        end
     end
 
     local script_name = options and options.script or "premake5.lua"

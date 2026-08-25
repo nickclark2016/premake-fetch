@@ -55,7 +55,8 @@ local files = {
     "test_target_filtering.lua",
     "test_url_downloader.lua",
     "test_integrity_checksums.lua",
-    "test_archive_extractor.lua"
+    "test_archive_extractor.lua",
+    "test_cli_controls.lua"
 }
 
 if should_run_all_tests() then

@@ -26,6 +26,8 @@ function m.reset()
     m._dependency_projects = {}
     m._tool_cache = {}
     m.version_policy = "semver"
+    m.offline = nil
+    m._root_cache_cleaned = nil
 end
 
 local function cascade_parent_options(child_options)

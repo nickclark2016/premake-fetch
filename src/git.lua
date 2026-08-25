@@ -167,29 +167,57 @@ local function is_shallow_repo(target_dir)
 end
 
 local function checkout_git_tag(target_dir, tag_name, opts, name)
-    -- Check if we are already on this tag
-    local ok_cur, cur_sha = git_exec({"rev-parse", "HEAD"}, target_dir, opts)
-    local ok_tag, tag_sha = git_exec({"rev-parse", "--verify", "refs/tags/" .. tag_name .. "^{commit}"}, target_dir, opts)
-    if not ok_tag then
-        ok_tag, tag_sha = git_exec({"rev-parse", "--verify", tag_name .. "^{commit}"}, target_dir, opts)
+    if opts and opts.is_offline then
+        local ok_tag, tag_sha = git_exec({"rev-parse", "--verify", "refs/tags/" .. tag_name .. "^{commit}"}, target_dir, opts)
+        if not ok_tag then
+            ok_tag, tag_sha = git_exec({"rev-parse", "--verify", tag_name .. "^{commit}"}, target_dir, opts)
+        end
+        if ok_tag and tag_sha ~= "" then
+            local ok_checkout, checkout_err = git_exec({"checkout", "tags/" .. tag_name}, target_dir, opts)
+            if not ok_checkout then
+                ok_checkout, checkout_err = git_exec({"checkout", tag_name}, target_dir, opts)
+            end
+            if ok_checkout then
+                return true, nil
+            end
+        end
+        return false, string.format("Offline mode active: dependency '%s' is not cached locally.", name or target_dir)
     end
 
-    cur_sha = ok_cur and cur_sha or ""
-    tag_sha = ok_tag and tag_sha or ""
+    -- Check if we are already on this tag (skip check if force update)
+    if not (opts and opts.is_force) then
+        local ok_cur, cur_sha = git_exec({"rev-parse", "HEAD"}, target_dir, opts)
+        local ok_tag, tag_sha = git_exec({"rev-parse", "--verify", "refs/tags/" .. tag_name .. "^{commit}"}, target_dir, opts)
+        if not ok_tag then
+            ok_tag, tag_sha = git_exec({"rev-parse", "--verify", tag_name .. "^{commit}"}, target_dir, opts)
+        end
 
-    if ok_cur and ok_tag and cur_sha == tag_sha and cur_sha ~= "" then
-        return true, nil -- Already on correct tag
+        cur_sha = ok_cur and cur_sha or ""
+        tag_sha = ok_tag and tag_sha or ""
+
+        if ok_cur and ok_tag and cur_sha == tag_sha and cur_sha ~= "" then
+            return true, nil -- Already on correct tag
+        end
     end
 
     -- Attempt targeted shallow fetch for the tag
     local ok_fetch, fetch_err = git_exec({"-c", "protocol.file.allow=always", "fetch", "--depth", "1", "origin", "tag", tag_name}, target_dir, opts)
-    if not ok_fetch then
+    if not ok_fetch or (opts and opts.is_force) then
         -- Fallback 1: fetch with explicit refspec
-        ok_fetch, fetch_err = git_exec({"-c", "protocol.file.allow=always", "fetch", "--depth", "1", "origin", "refs/tags/" .. tag_name .. ":refs/tags/" .. tag_name}, target_dir, opts)
+        local fetch_args = {"-c", "protocol.file.allow=always", "fetch"}
+        if opts and opts.is_force then table.insert(fetch_args, "--force") end
+        table.insert(fetch_args, "--depth")
+        table.insert(fetch_args, "1")
+        table.insert(fetch_args, "origin")
+        table.insert(fetch_args, "refs/tags/" .. tag_name .. ":refs/tags/" .. tag_name)
+        ok_fetch, fetch_err = git_exec(fetch_args, target_dir, opts)
     end
-    if not ok_fetch then
+    if not ok_fetch or (opts and opts.is_force) then
         -- Fallback 2: fetch all tags
-        ok_fetch, fetch_err = git_exec({"-c", "protocol.file.allow=always", "fetch", "--tags", "origin"}, target_dir, opts)
+        local fetch_args = {"-c", "protocol.file.allow=always", "fetch", "--tags"}
+        if opts and opts.is_force then table.insert(fetch_args, "--force") end
+        table.insert(fetch_args, "origin")
+        ok_fetch, fetch_err = git_exec(fetch_args, target_dir, opts)
     end
     if not ok_fetch and is_shallow_repo(target_dir) then
         -- Fallback 3: unshallow repository
@@ -214,6 +242,20 @@ local function checkout_git_tag(target_dir, tag_name, opts, name)
 end
 
 local function checkout_git_commit(target_dir, commit_sha, opts, name)
+    if opts and opts.is_offline then
+        local cat_ok, _ = git_exec({"cat-file", "-e", commit_sha .. "^{commit}"}, target_dir, opts)
+        if not cat_ok then
+            cat_ok, _ = git_exec({"rev-parse", "--verify", commit_sha .. "^{commit}"}, target_dir, opts)
+        end
+        if cat_ok then
+            local ok_co, co_err = git_exec({"checkout", commit_sha}, target_dir, opts)
+            if ok_co then
+                return true, nil
+            end
+        end
+        return false, string.format("Offline mode active: dependency '%s' is not cached locally.", name or target_dir)
+    end
+
     local ok_cur, cur_sha = git_exec({"rev-parse", "HEAD"}, target_dir, opts)
     cur_sha = ok_cur and cur_sha or ""
     if ok_cur and cur_sha ~= "" and (cur_sha == commit_sha or cur_sha:startswith(commit_sha)) then
@@ -257,6 +299,26 @@ local function checkout_git_commit(target_dir, commit_sha, opts, name)
 end
 
 local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_clone, opts, source)
+    if opts and opts.is_offline then
+        if needs_clone then
+            return false, string.format("Offline mode active: dependency '%s' is not cached locally.", name)
+        end
+        local cur_ok, current_sha = git_exec({"rev-parse", "HEAD"}, target_dir, opts)
+        if not cur_ok or current_sha == "" then
+            return false, string.format("Offline mode active: dependency '%s' is not cached locally.", name)
+        end
+        if branch_name and branch_name ~= "HEAD" then
+            local cur_ref_ok, cur_ref = git_exec({"rev-parse", "--abbrev-ref", "HEAD"}, target_dir, opts)
+            if cur_ref_ok and cur_ref ~= branch_name then
+                local ok_sw, _ = git_exec({"checkout", branch_name}, target_dir, opts)
+                if not ok_sw then
+                    return false, string.format("Offline mode active: branch '%s' for '%s' is not cached locally.", branch_name, name)
+                end
+            end
+        end
+        return true, nil
+    end
+
     if needs_clone then
         local sub_enabled = is_submodules_enabled(opts, source)
         local clone_args = {"-c", "protocol.file.allow=always", "clone", "-c", "protocol.file.allow=always", "--no-local", "--depth", "1"}
@@ -302,9 +364,9 @@ local function sync_git_branch(name, target_dir, branch_name, remote_url, needs_
         local rem_ok, remote_sha = git_exec({"rev-parse", "FETCH_HEAD"}, target_dir, opts)
         remote_sha = rem_ok and remote_sha or ""
 
-        if remote_sha ~= "" and (current_sha == "" or current_sha ~= remote_sha) then
+        if (remote_sha ~= "" and (current_sha == "" or current_sha ~= remote_sha)) or (opts and opts.is_force) then
             if p.info then
-                p.info("[fetch] Updating '%s' (%s) to latest commit %s", name, effective_branch or "default", remote_sha:sub(1, 8))
+                p.info("[fetch] Updating '%s' (%s) to latest commit %s", name, effective_branch or "default", remote_sha ~= "" and remote_sha:sub(1, 8) or "HEAD")
             end
 
             -- Checkout and reset branch to FETCH_HEAD
@@ -351,6 +413,9 @@ end
 
 local function sync_git_tag(name, target_dir, tag_name, remote_url, needs_clone, opts, source)
     if needs_clone then
+        if opts and opts.is_offline then
+            return false, string.format("Offline mode active: dependency '%s' is not cached locally.", name)
+        end
         local sub_enabled = is_submodules_enabled(opts, source)
         local clone_args = {"-c", "protocol.file.allow=always", "clone", "-c", "protocol.file.allow=always", "--no-local", "--depth", "1", "--branch", tag_name, remote_url, target_dir}
         if sub_enabled then
@@ -368,6 +433,9 @@ end
 
 local function sync_git_commit(name, target_dir, commit_sha, remote_url, needs_clone, opts, source)
     if needs_clone then
+        if opts and opts.is_offline then
+            return false, string.format("Offline mode active: dependency '%s' is not cached locally.", name)
+        end
         local sub_enabled = is_submodules_enabled(opts, source)
         local clone_args = {"-c", "protocol.file.allow=always", "clone", "-c", "protocol.file.allow=always", remote_url, target_dir}
         if sub_enabled then

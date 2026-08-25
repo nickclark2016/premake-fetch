@@ -1,3 +1,5 @@
+require('fetch')
+
 newaction {
     trigger = "test",
     description = "Run the tests",
