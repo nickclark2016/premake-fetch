@@ -34,14 +34,6 @@ end
 
 m.parse_target_list = parse_target_list
 
-function m.get_cache_dir(name, options)
-    local root = path.join(_WORKING_DIR, ".premake", "fetch_cache")
-    if name and name ~= "" and name ~= true and name ~= "all" and name ~= "*" then
-        return path.join(root, name)
-    end
-    return root
-end
-
 function m.is_offline(options)
     if _OPTIONS then
         if _OPTIONS["fetch-offline"] ~= nil and _OPTIONS["fetch-offline"] ~= false then
@@ -165,8 +157,11 @@ function m._execute_fetch(name, source, options, caller_dir)
         end
     end
 
-    local CACHE_DIR = m.get_cache_dir()
-    local target_dir = path.join(CACHE_DIR, name)
+    local target_dir = m.get_cache_dir(name, effective_options)
+    local cache_parent = path.getdirectory(target_dir)
+    if not os.isdir(cache_parent) then
+        os.mkdir(cache_parent)
+    end
     local effective_caller_dir = effective_options.caller_dir or caller_dir or _WORKING_DIR
 
     local norm_source = m.normalize_source(source, effective_options, effective_caller_dir)
@@ -277,6 +272,8 @@ _G.fetch = setmetatable({
     graph = m.get_graph,
     registry = m.registry,
     clean_cache = m.clean_cache,
+    get_cache_dir = m.get_cache_dir,
+    get_cache_root = m.get_cache_root,
     is_offline = m.is_offline,
     is_force_update = m.is_force_update
 }, {

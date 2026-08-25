@@ -6,6 +6,7 @@ local TEST_DIR = path.join(_WORKING_DIR, ".premake", "test_cli_scratch")
 local CACHE_DIR = path.join(_WORKING_DIR, ".premake", "fetch_cache")
 
 local real_io_open = io.open
+local real_os_getenv = os.getenv
 local _orig_options = nil
 
 local function write_file(filepath, content)
@@ -36,6 +37,7 @@ end
 function suite.setup()
     m.reset()
     io._includedFiles = {}
+    os.getenv = real_os_getenv
     _orig_options = _OPTIONS and table.deepcopy(_OPTIONS) or {}
     _OPTIONS = table.deepcopy(_orig_options)
 
@@ -51,6 +53,7 @@ end
 
 function suite.teardown()
     m.reset()
+    os.getenv = real_os_getenv
     _OPTIONS = _orig_options
     m.force_rmdir(TEST_DIR)
     m.force_rmdir(CACHE_DIR)
@@ -368,4 +371,183 @@ function suite.multiTargetFetchCleanOption()
     test.isfalse(os.isfile(path.join(dep2_dir, "old.txt")))
     -- multi_clean3 old.txt still present
     test.istrue(os.isfile(path.join(dep3_dir, "old.txt")))
+end
+
+--
+-- 14. Cache Directory: Default Root and Path Resolution
+--
+function suite.cacheDirDefaultResolution()
+    local expected_root = path.getabsolute(path.join(_WORKING_DIR, ".premake", "fetch_cache"))
+    test.isequal(expected_root, m.get_cache_root())
+    test.isequal(expected_root, m.get_cache_dir())
+    test.isequal(expected_root, m.get_cache_dir(""))
+    test.isequal(expected_root, m.get_cache_dir(nil))
+    test.isequal(expected_root, m.get_cache_dir("all"))
+    test.isequal(expected_root, m.get_cache_dir("*"))
+
+    local expected_dep = path.join(expected_root, "my_dep")
+    test.isequal(expected_dep, m.get_cache_dir("my_dep"))
+
+    -- Verify global fetch table exposure
+    test.isequal(expected_root, fetch.get_cache_root())
+    test.isequal(expected_dep, fetch.get_cache_dir("my_dep"))
+end
+
+--
+-- 15. Cache Directory: Global Module Setting premake.modules.fetch.cache_dir
+--
+function suite.cacheDirGlobalModuleSetting()
+    local custom_cache = path.join(TEST_DIR, "custom_global_cache")
+    m.cache_dir = custom_cache
+
+    local expected_root = path.getabsolute(custom_cache)
+    test.isequal(expected_root, m.get_cache_root())
+    test.isequal(path.join(expected_root, "lib_alpha"), m.get_cache_dir("lib_alpha"))
+    test.isequal(path.join(expected_root, "lib_alpha"), fetch.get_cache_dir("lib_alpha"))
+
+    -- Verify m.reset() clears m.cache_dir
+    m.reset()
+    local default_root = path.getabsolute(path.join(_WORKING_DIR, ".premake", "fetch_cache"))
+    test.isequal(default_root, m.get_cache_root())
+end
+
+--
+-- 16. Cache Directory: Per-Fetch options.cache_dir Override
+--
+function suite.cacheDirPerFetchOptionOverride()
+    local custom_global = path.join(TEST_DIR, "custom_global")
+    local custom_per_fetch = path.join(TEST_DIR, "custom_per_fetch")
+    m.cache_dir = custom_global
+
+    -- Per-fetch option should override global module setting
+    local opts = { cache_dir = custom_per_fetch }
+    local expected_root = path.getabsolute(custom_per_fetch)
+    test.isequal(expected_root, m.get_cache_root(opts))
+    test.isequal(path.join(expected_root, "lib_beta"), m.get_cache_dir("lib_beta", opts))
+
+    -- Empty or non-string option fallback to global
+    test.isequal(path.getabsolute(custom_global), m.get_cache_root({ cache_dir = "" }))
+    test.isequal(path.getabsolute(custom_global), m.get_cache_root({ cache_dir = 123 }))
+end
+
+--
+-- 17. Cache Directory: Environment Variable PREMAKE_FETCH_CACHE_DIR Override
+--
+function suite.cacheDirEnvVarFetchCacheDirOverride()
+    local env_dir = path.join(TEST_DIR, "env_fetch_cache")
+    os.getenv = function(var)
+        if var == "PREMAKE_FETCH_CACHE_DIR" then
+            return env_dir
+        end
+        return real_os_getenv(var)
+    end
+
+    local expected_root = path.getabsolute(env_dir)
+    test.isequal(expected_root, m.get_cache_root())
+    test.isequal(path.join(expected_root, "lib_gamma"), m.get_cache_dir("lib_gamma"))
+end
+
+--
+-- 18. Cache Directory: Fallback to PREMAKE_CACHE_DIR Environment Variable
+--
+function suite.cacheDirEnvVarCacheDirFallback()
+    local env_fallback_dir = path.join(TEST_DIR, "env_fallback_cache")
+    os.getenv = function(var)
+        if var == "PREMAKE_FETCH_CACHE_DIR" then
+            return nil
+        elseif var == "PREMAKE_CACHE_DIR" then
+            return env_fallback_dir
+        end
+        return real_os_getenv(var)
+    end
+
+    local expected_root = path.getabsolute(env_fallback_dir)
+    test.isequal(expected_root, m.get_cache_root())
+    test.isequal(path.join(expected_root, "lib_delta"), m.get_cache_dir("lib_delta"))
+end
+
+--
+-- 19. Cache Directory: Complete Precedence Hierarchy (Option > Module > Env > Default)
+--
+function suite.cacheDirPrecedenceHierarchy()
+    local env_fetch = path.join(TEST_DIR, "hierarchy_env_fetch")
+    local env_general = path.join(TEST_DIR, "hierarchy_env_general")
+    local mod_setting = path.join(TEST_DIR, "hierarchy_module")
+    local opt_override = path.join(TEST_DIR, "hierarchy_option")
+
+    os.getenv = function(var)
+        if var == "PREMAKE_FETCH_CACHE_DIR" then return env_fetch end
+        if var == "PREMAKE_CACHE_DIR" then return env_general end
+        return real_os_getenv(var)
+    end
+
+    m.cache_dir = mod_setting
+
+    -- Tier 1: Per-fetch option wins over Module, Env, Default
+    test.isequal(path.getabsolute(opt_override), m.get_cache_root({ cache_dir = opt_override }))
+
+    -- Tier 2: Module setting wins over Env and Default
+    test.isequal(path.getabsolute(mod_setting), m.get_cache_root())
+
+    -- Tier 3: PREMAKE_FETCH_CACHE_DIR wins when Module setting is nil
+    m.cache_dir = nil
+    test.isequal(path.getabsolute(env_fetch), m.get_cache_root())
+
+    -- Tier 3b: PREMAKE_CACHE_DIR wins when PREMAKE_FETCH_CACHE_DIR is nil
+    os.getenv = function(var)
+        if var == "PREMAKE_CACHE_DIR" then return env_general end
+        return real_os_getenv(var)
+    end
+    test.isequal(path.getabsolute(env_general), m.get_cache_root())
+
+    -- Tier 4: Default when no env vars or settings configured
+    os.getenv = function(var) return nil end
+    local default_root = path.getabsolute(path.join(_WORKING_DIR, ".premake", "fetch_cache"))
+    test.isequal(default_root, m.get_cache_root())
+end
+
+--
+-- 20. Cache Directory: Fetch Operation Uses Custom Cache Directory
+--
+function suite.cacheDirCustomDirectoryUsedDuringFetch()
+    local custom_cache = path.join(TEST_DIR, "actual_custom_cache")
+    local origin_dir = path.join(TEST_DIR, "origin_custom_cache_git")
+    make_git_repo(origin_dir, "main")
+
+    fetch("custom_cache_git_dep", { git = { url = origin_dir, branch = "main" } }, { cache_dir = custom_cache })
+
+    local expected_dep_dir = path.join(path.getabsolute(custom_cache), "custom_cache_git_dep")
+    test.istrue(os.isdir(expected_dep_dir))
+    test.istrue(os.isfile(path.join(expected_dep_dir, "premake5.lua")))
+
+    local wks = p.global.getWorkspace("MyCliWorkspace")
+    test.isnotnil(test.getproject(wks, "GitDep"))
+end
+
+--
+-- 21. Cache Directory: clean_cache Purges from Configured Cache Directory
+--
+function suite.cleanCacheWithConfiguredCacheDir()
+    local custom_clean_cache = path.join(TEST_DIR, "custom_clean_cache")
+    m.cache_dir = custom_clean_cache
+
+    local dep1_dir = path.join(m.get_cache_root(), "clean_lib1")
+    local dep2_dir = path.join(m.get_cache_root(), "clean_lib2")
+    os.mkdir(dep1_dir)
+    os.mkdir(dep2_dir)
+    write_file(path.join(dep1_dir, "lib1.txt"), "data1")
+    write_file(path.join(dep2_dir, "lib2.txt"), "data2")
+
+    test.istrue(os.isdir(dep1_dir))
+    test.istrue(os.isdir(dep2_dir))
+
+    -- Clean single dependency under custom cache
+    m.clean_cache("clean_lib1")
+    test.isfalse(os.isdir(dep1_dir))
+    test.istrue(os.isdir(dep2_dir))
+
+    -- Clean entire custom cache root
+    m.clean_cache("all")
+    test.isfalse(os.isdir(dep2_dir))
+    test.isfalse(os.isdir(custom_clean_cache))
 end

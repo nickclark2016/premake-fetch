@@ -27,6 +27,7 @@ function m.reset()
     m._tool_cache = {}
     m.version_policy = "semver"
     m.offline = nil
+    m.cache_dir = nil
     m._root_cache_cleaned = nil
 end
 

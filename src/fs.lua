@@ -217,10 +217,44 @@ local function verify_file_checksum(file_path, source, options)
     return true, nil
 end
 
+local function get_cache_root(options)
+    -- 1. Per-call option override
+    if options and options.cache_dir and type(options.cache_dir) == "string" and options.cache_dir ~= "" then
+        return path.getabsolute(options.cache_dir)
+    end
+
+    -- 2. Global module setting
+    if m.cache_dir and type(m.cache_dir) == "string" and m.cache_dir ~= "" then
+        return path.getabsolute(m.cache_dir)
+    end
+
+    -- 3. Environment variables
+    local env_cache = os.getenv("PREMAKE_FETCH_CACHE_DIR")
+    if not env_cache or env_cache == "" then
+        env_cache = os.getenv("PREMAKE_CACHE_DIR")
+    end
+    if env_cache and env_cache ~= "" then
+        return path.getabsolute(env_cache)
+    end
+
+    -- 4. Default: .premake/fetch_cache in project working directory
+    return path.getabsolute(path.join(_WORKING_DIR or ".", ".premake", "fetch_cache"))
+end
+
+local function get_cache_dir(name, options)
+    local root = get_cache_root(options)
+    if name and name ~= "" and name ~= true and name ~= "all" and name ~= "*" then
+        return path.join(root, name)
+    end
+    return root
+end
+
 m._tool_cache = m._tool_cache or {}
 m.normalize_url = normalize_url
 m.force_rmdir = force_rmdir
 m.has_cli_tool = has_cli_tool
 m.compute_file_hash = compute_file_hash
 m.verify_file_checksum = verify_file_checksum
+m.get_cache_root = get_cache_root
+m.get_cache_dir = get_cache_dir
 
