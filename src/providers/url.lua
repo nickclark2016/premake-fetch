@@ -120,9 +120,133 @@ local function download_file(url, dest_path, options)
     end
 end
 
+local function is_archive(filename)
+    if not filename or type(filename) ~= "string" then
+        return false
+    end
+    local f = filename:lower()
+    if f:sub(-4) == ".zip" or
+       f:sub(-7) == ".tar.gz" or f:sub(-4) == ".tgz" or
+       f:sub(-8) == ".tar.bz2" or f:sub(-5) == ".tbz2" or
+       f:sub(-7) == ".tar.xz" or f:sub(-4) == ".txz" or
+       f:sub(-4) == ".tar" then
+        return true
+    end
+    return false
+end
+
+local function extract_archive(archive_path, target_dir, options)
+    options = options or {}
+    local filename = path.getname(archive_path):lower()
+
+    if not os.isdir(target_dir) then
+        os.mkdir(target_dir)
+    end
+
+    -- 1. ZIP Archives
+    if filename:sub(-4) == ".zip" then
+        -- Try built-in Premake zip
+        if p.zip and p.zip.extract then
+            local ok, err = pcall(p.zip.extract, archive_path, target_dir)
+            if ok then return true, nil end
+            if p.verbosef then
+                p.verbosef("[fetch-url] Built-in zip.extract failed: %s; falling back to CLI extractor", tostring(err))
+            end
+        end
+
+        -- Try tar -xf (Supported on Windows 10+ and all modern POSIX)
+        if m.has_cli_tool("tar") then
+            local cmd = string.format('tar -xf "%s" -C "%s"', archive_path, target_dir)
+            local res = os.execute(cmd .. (os.ishost("windows") and " > NUL 2>&1" or " > /dev/null 2>&1"))
+            if res == 0 or res == true then
+                return true, nil
+            end
+        end
+
+        -- Platform-specific fallbacks for .zip
+        if os.ishost("windows") then
+            local ps_cmd = string.format(
+                'powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath \'%s\' -DestinationPath \'%s\' -Force"',
+                path.translate(archive_path, "\\"), path.translate(target_dir, "\\")
+            )
+            local res = os.execute(ps_cmd .. " > NUL 2>&1")
+            if res == 0 or res == true then
+                return true, nil
+            end
+            error("Extraction failed: Unable to extract .zip archive. Neither Premake zip, 'tar', nor PowerShell is available.", 3)
+        else
+            if m.has_cli_tool("unzip") then
+                local cmd = string.format('unzip -q "%s" -d "%s"', archive_path, target_dir)
+                local res = os.execute(cmd .. " > /dev/null 2>&1")
+                if res == 0 or res == true then
+                    return true, nil
+                end
+            end
+            error("Extraction failed: Unable to extract .zip archive. Neither 'tar' nor 'unzip' is available on PATH.", 3)
+        end
+    end
+
+    -- 2. TAR Archives (.tar.gz, .tgz, .tar.bz2, .tbz2, .tar.xz, .txz, .tar)
+    if filename:sub(-7) == ".tar.gz" or filename:sub(-4) == ".tgz" or
+       filename:sub(-8) == ".tar.bz2" or filename:sub(-5) == ".tbz2" or
+       filename:sub(-7) == ".tar.xz" or filename:sub(-4) == ".txz" or
+       filename:sub(-4) == ".tar" then
+
+        if m.has_cli_tool("tar") then
+            local cmd = string.format('tar -xf "%s" -C "%s"', archive_path, target_dir)
+            local res = os.execute(cmd .. (os.ishost("windows") and " > NUL 2>&1" or " > /dev/null 2>&1"))
+            if res == 0 or res == true then
+                return true, nil
+            else
+                return false, "tar extraction failed for: " .. archive_path
+            end
+        else
+            error("Extraction failed: 'tar' utility is required to extract tarball archives but was not found on PATH.", 3)
+        end
+    end
+
+    return false, "Unsupported archive format for file: " .. filename
+end
+
+local function flatten_single_root_directory(target_dir, options)
+    if options and options.strip_components == 0 then
+        return
+    end
+
+    -- Inspect immediate children of target_dir
+    local entries = os.matchdirs(path.join(target_dir, "*"))
+    local files = os.matchfiles(path.join(target_dir, "*"))
+
+    -- If exactly 1 directory and 0 root files, promote contents
+    if #entries == 1 and #files == 0 then
+        local root_subdir = entries[1]
+        if p.verbosef then
+            p.verbosef("[fetch-url] Auto-flattening enclosing root directory: %s", path.getname(root_subdir))
+        end
+
+        local sub_files = os.matchfiles(path.join(root_subdir, "**/*"))
+        for _, src_file in ipairs(sub_files) do
+            local rel = path.getrelative(root_subdir, src_file)
+            local dst_file = path.join(target_dir, rel)
+            local parent_dir = path.getdirectory(dst_file)
+            if parent_dir and parent_dir ~= "" and not os.isdir(parent_dir) then
+                os.mkdir(parent_dir)
+            end
+            local ok = os.rename(src_file, dst_file)
+            if not ok then
+                os.copyfile(src_file, dst_file)
+                os.remove(src_file)
+            end
+        end
+
+        -- Clean up original enclosing folder
+        m.force_rmdir(root_subdir)
+    end
+end
+
 local function fetch_url_source(name, source, options, target_dir)
     options = options or {}
-    local raw_url, headers = extract_url_info(source, options)
+    local raw_url, headers = m.extract_url_info(source, options)
 
     if not raw_url or type(raw_url) ~= "string" or raw_url:match("^%s*$") then
         return false, "URL source for '" .. name .. "' must specify a valid URL string"
@@ -144,7 +268,7 @@ local function fetch_url_source(name, source, options, target_dir)
     local dest_path = path.join(target_dir, filename)
 
     -- Download file
-    local ok, err = download_file(raw_url, dest_path, {
+    local ok, err = m.download_file(raw_url, dest_path, {
         headers = headers,
         progress = options.progress
     })
@@ -159,7 +283,31 @@ local function fetch_url_source(name, source, options, target_dir)
         return false, verify_err or "Checksum verification failed"
     end
 
-    -- If the downloaded file is directly a premake/lua script or options.script specified
+    -- Handle archive extraction and root flattening
+    if m.is_archive(filename) then
+        local extract_ok, extract_err = m.extract_archive(dest_path, target_dir, options)
+        if not extract_ok then
+            return false, extract_err or ("Failed to extract archive: " .. dest_path)
+        end
+
+        -- Delete downloaded archive after successful extraction
+        os.remove(dest_path)
+
+        -- Flatten single root enclosing folder if present
+        m.flatten_single_root_directory(target_dir, options)
+
+        -- Resolve script entry point
+        local script_name = options.script or "premake5.lua"
+        local script_file = path.join(target_dir, script_name)
+
+        if os.isfile(script_file) then
+            return true, script_file
+        end
+
+        return true, target_dir
+    end
+
+    -- If the downloaded non-archive file is directly a premake/lua script or options.script specified
     local script_name = options.script or "premake5.lua"
     local script_file = path.join(target_dir, script_name)
 
@@ -175,6 +323,9 @@ end
 m.download_file = download_file
 m.fetch_url_source = fetch_url_source
 m.extract_url_info = extract_url_info
+m.is_archive = is_archive
+m.extract_archive = extract_archive
+m.flatten_single_root_directory = flatten_single_root_directory
 
 m.register_provider("url", {
     match = function(source)
