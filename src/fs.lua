@@ -80,7 +80,147 @@ local function has_cli_tool(tool_name)
     return available
 end
 
+local function compute_file_hash(file_path, algorithm)
+    algorithm = (algorithm or "sha256"):upper()
+
+    if not file_path or not os.isfile(file_path) then
+        return nil, "File not found for hash calculation: " .. tostring(file_path)
+    end
+
+    local hash_str = nil
+
+    if os.ishost("windows") then
+        local win_file = path.translate(file_path, "\\")
+        local cmd = string.format('certutil -hashfile "%s" %s', win_file, algorithm)
+        local out = os.outputof(cmd)
+        if out then
+            for line in out:gmatch("[^\r\n]+") do
+                local clean = line:gsub("%s+", "")
+                if #clean >= 32 and clean:match("^%x+$") and not line:find("CertUtil", 1, true) and not line:find("hash", 1, true) then
+                    hash_str = clean:lower()
+                    break
+                end
+            end
+        end
+    else
+        local tool_map = {
+            ["SHA256"] = "sha256sum",
+            ["SHA1"] = "sha1sum",
+            ["MD5"] = "md5sum"
+        }
+        local tool = tool_map[algorithm] or "sha256sum"
+        local cmd = string.format('%s "%s"', tool, file_path)
+        local out = os.outputof(cmd)
+        if out then
+            hash_str = out:match("^(%x+)")
+            if hash_str then hash_str = hash_str:lower() end
+        end
+        if not hash_str then
+            -- Fallback to shasum / md5
+            if algorithm == "SHA256" or algorithm == "SHA1" then
+                local flag = (algorithm == "SHA1") and "1" or "256"
+                local shasum_cmd = string.format('shasum -a %s "%s"', flag, file_path)
+                local shasum_out = os.outputof(shasum_cmd)
+                if shasum_out then
+                    hash_str = shasum_out:match("^(%x+)")
+                    if hash_str then hash_str = hash_str:lower() end
+                end
+            elseif algorithm == "MD5" then
+                local md5_cmd = string.format('md5 "%s"', file_path)
+                local md5_out = os.outputof(md5_cmd)
+                if md5_out then
+                    hash_str = md5_out:match("([%x]+)%s*$") or md5_out:match("^(%x+)")
+                    if hash_str then hash_str = hash_str:lower() end
+                end
+            end
+        end
+    end
+
+    if not hash_str then
+        return nil, "Failed to compute " .. algorithm .. " hash for: " .. file_path
+    end
+
+    return hash_str, nil
+end
+
+local function verify_file_checksum(file_path, source, options)
+    options = options or {}
+    source = source or {}
+
+    local expected_hash = source.sha256 or (type(source.url) == "table" and source.url.sha256) or
+                          options.sha256
+    local algorithm = "sha256"
+
+    if not expected_hash then
+        expected_hash = source.sha1 or (type(source.url) == "table" and source.url.sha1) or
+                        options.sha1
+        if expected_hash then algorithm = "sha1" end
+    end
+
+    if not expected_hash then
+        expected_hash = source.md5 or (type(source.url) == "table" and source.url.md5) or
+                        options.md5
+        if expected_hash then algorithm = "md5" end
+    end
+
+    if not expected_hash then
+        return true, nil -- No checksum specified
+    end
+
+    if type(expected_hash) ~= "string" or expected_hash:match("^%s*$") then
+        return true, nil
+    end
+
+    expected_hash = expected_hash:lower():gsub("%s+", "")
+    local actual_hash, hash_err = compute_file_hash(file_path, algorithm)
+
+    if not actual_hash then
+        if options.ignore_checksum then
+            p.warnOnce("fetch-checksum-failed-" .. file_path,
+                "[fetch-url] Could not compute %s checksum for %s: %s. Ignored due to ignore_checksum = true.",
+                algorithm:upper(), path.getname(file_path), hash_err or "unknown error")
+            return true, nil
+        else
+            error(string.format(
+                "Integrity validation failed for downloaded archive:\n" ..
+                "  File: %s\n" ..
+                "  Algorithm: %s\n" ..
+                "  Error: %s\n" ..
+                "  -> Pass options = { ignore_checksum = true } to bypass.",
+                path.getname(file_path), algorithm:upper(), hash_err or "Unknown calculation error"
+            ), 3)
+        end
+    end
+
+    if actual_hash ~= expected_hash then
+        if options.ignore_checksum then
+            p.warnOnce("fetch-checksum-mismatch-" .. file_path,
+                "[fetch-url] Checksum mismatch for %s (Expected: %s, Actual: %s). Ignored due to ignore_checksum = true.",
+                path.getname(file_path), expected_hash, actual_hash)
+            return true, nil
+        else
+            -- Delete corrupt file to allow clean re-download on next attempt
+            os.remove(file_path)
+            error(string.format(
+                "Integrity validation failed for downloaded archive:\n" ..
+                "  File: %s\n" ..
+                "  Algorithm: %s\n" ..
+                "  Expected:  %s\n" ..
+                "  Actual:    %s\n" ..
+                "  -> Corrupt file removed. Pass options = { ignore_checksum = true } to bypass.",
+                path.getname(file_path), algorithm:upper(), expected_hash, actual_hash
+            ), 3)
+        end
+    end
+
+    p.info("[fetch-url] Verified %s integrity (%s: %s)", path.getname(file_path), algorithm:upper(), actual_hash:sub(1, 10))
+    return true, nil
+end
+
 m._tool_cache = m._tool_cache or {}
 m.normalize_url = normalize_url
 m.force_rmdir = force_rmdir
 m.has_cli_tool = has_cli_tool
+m.compute_file_hash = compute_file_hash
+m.verify_file_checksum = verify_file_checksum
+

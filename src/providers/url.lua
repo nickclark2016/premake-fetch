@@ -153,6 +153,12 @@ local function fetch_url_source(name, source, options, target_dir)
         return false, err or ("Failed to download URL: " .. raw_url)
     end
 
+    -- Verify checksum integrity
+    local verified, verify_err = m.verify_file_checksum(dest_path, source, options)
+    if not verified then
+        return false, verify_err or "Checksum verification failed"
+    end
+
     -- If the downloaded file is directly a premake/lua script or options.script specified
     local script_name = options.script or "premake5.lua"
     local script_file = path.join(target_dir, script_name)
@@ -177,15 +183,26 @@ m.register_provider("url", {
     normalize = function(source, options, caller_dir)
         local raw_url, headers = extract_url_info(source, options)
         local script_name = options and options.script or "premake5.lua"
+        local sha256 = source.sha256 or (type(source.url) == "table" and source.url.sha256) or (options and options.sha256)
+        local sha1 = source.sha1 or (type(source.url) == "table" and source.url.sha1) or (options and options.sha1)
+        local md5 = source.md5 or (type(source.url) == "table" and source.url.md5) or (options and options.md5)
+
+        if sha256 and type(sha256) == "string" then sha256 = sha256:lower():gsub("%s+", "") end
+        if sha1 and type(sha1) == "string" then sha1 = sha1:lower():gsub("%s+", "") end
+        if md5 and type(md5) == "string" then md5 = md5:lower():gsub("%s+", "") end
+
         return {
             type = "url",
             url = m.normalize_url(raw_url),
             headers = headers,
-            script = script_name
+            script = script_name,
+            sha256 = sha256,
+            sha1 = sha1,
+            md5 = md5
         }
     end,
     equal = function(s1, s2)
-        if s1.url ~= s2.url or s1.script ~= s2.script then
+        if s1.url ~= s2.url or s1.script ~= s2.script or s1.sha256 ~= s2.sha256 or s1.sha1 ~= s2.sha1 or s1.md5 ~= s2.md5 then
             return false
         end
         local h1 = s1.headers or {}
