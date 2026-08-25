@@ -7,6 +7,17 @@ newaction {
     end
 }
 
+newoption {
+    trigger = "test-all",
+    description = "Run all unit tests, including slower network and I/O"
+}
+
+newoption {
+    trigger = "test-only",
+    value = "suite[.test]",
+    description = "When testing, run only the specified suite or test"
+}
+
 local function find_vswhere()
     local program_files_x86 = os.getenv("ProgramFiles(x86)") or "C:\\Program Files (x86)"
     local program_files = os.getenv("ProgramFiles") or "C:\\Program Files"

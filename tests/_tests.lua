@@ -1,6 +1,45 @@
 require('fetch')
 
-return {
+local function should_run_all_tests()
+    if not _OPTIONS then
+        return false
+    end
+
+    if _OPTIONS["test-all"] ~= nil then
+        return true
+    end
+
+    -- If a slow test suite is explicitly targeted via --test-only
+    local test_only = _OPTIONS["test-only"]
+    if test_only and (
+        test_only:find("fetch_git_sync", 1, true) or
+        test_only:find("fetch_git_provider", 1, true) or
+        test_only:find("fetch_url_provider", 1, true) or
+        test_only:find("git_sync", 1, true) or
+        test_only:find("git_prov", 1, true) or
+        test_only:find("url_prov", 1, true)
+    ) then
+        return true
+    end
+
+    -- If a slow test suite is explicitly targeted via command line arguments
+    if _ARGS then
+        for _, arg in ipairs(_ARGS) do
+            if arg:find("fetch_git_sync", 1, true) or
+               arg:find("fetch_git_provider", 1, true) or
+               arg:find("fetch_url_provider", 1, true) or
+               arg:find("git_sync", 1, true) or
+               arg:find("git_prov", 1, true) or
+               arg:find("url_prov", 1, true) then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+local files = {
     "test_path_provider.lua",
     "test_api_signatures.lua",
     "test_sandbox.lua",
@@ -11,8 +50,6 @@ return {
     "test_block_shielding.lua",
     "test_config_mapping.lua",
     "test_git_exec.lua",
-    "test_git_sync.lua",
-    "test_git_provider.lua",
     "test_diamond_dependencies.lua",
     "test_transitive_graph.lua",
     "test_target_filtering.lua",
@@ -20,3 +57,11 @@ return {
     "test_integrity_checksums.lua",
     "test_archive_extractor.lua"
 }
+
+if should_run_all_tests() then
+    table.insert(files, "test_git_sync.lua")
+    table.insert(files, "test_git_provider.lua")
+    table.insert(files, "test_url_provider.lua")
+end
+
+return files

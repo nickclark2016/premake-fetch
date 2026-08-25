@@ -7,6 +7,8 @@
 local p = premake
 local m = premake.modules.fetch
 
+local real_io_open = io.open
+
 local function extract_url_info(source, options)
     options = options or {}
     local raw_url
@@ -224,8 +226,26 @@ local function flatten_single_root_directory(target_dir, options)
             p.verbosef("[fetch-url] Auto-flattening enclosing root directory: %s", path.getname(root_subdir))
         end
 
-        local sub_files = os.matchfiles(path.join(root_subdir, "**/*"))
-        for _, src_file in ipairs(sub_files) do
+        local sub_files_combined = {}
+        local seen_files = {}
+        local patterns = {
+            path.join(root_subdir, "**/*"),
+            path.join(root_subdir, "*"),
+            path.join(root_subdir, "**")
+        }
+        for _, pat in ipairs(patterns) do
+            local matched = os.matchfiles(pat)
+            if matched then
+                for _, f in ipairs(matched) do
+                    if not seen_files[f] then
+                        seen_files[f] = true
+                        table.insert(sub_files_combined, f)
+                    end
+                end
+            end
+        end
+
+        for _, src_file in ipairs(sub_files_combined) do
             local rel = path.getrelative(root_subdir, src_file)
             local dst_file = path.join(target_dir, rel)
             local parent_dir = path.getdirectory(dst_file)
@@ -244,6 +264,34 @@ local function flatten_single_root_directory(target_dir, options)
     end
 end
 
+local function read_fetch_stamp(target_dir)
+    local stamp_file = path.join(target_dir, ".fetch_stamp")
+    if not os.isfile(stamp_file) then return nil end
+
+    local chunk = loadfile(stamp_file)
+    if chunk then
+        local ok, data = pcall(chunk)
+        if ok and type(data) == "table" then
+            return data
+        end
+    end
+    return nil
+end
+
+local function write_fetch_stamp(target_dir, data)
+    local stamp_file = path.join(target_dir, ".fetch_stamp")
+    local open_fn = real_io_open or io.open
+    local f = open_fn(stamp_file, "w")
+    if f and f.write then
+        f:write("return {\n")
+        for k, v in pairs(data) do
+            f:write(string.format('  ["%s"] = "%s",\n', tostring(k), tostring(v):gsub('"', '\\"')))
+        end
+        f:write("}\n")
+        f:close()
+    end
+end
+
 local function fetch_url_source(name, source, options, target_dir)
     options = options or {}
     local raw_url, headers = m.extract_url_info(source, options)
@@ -252,74 +300,125 @@ local function fetch_url_source(name, source, options, target_dir)
         return false, "URL source for '" .. name .. "' must specify a valid URL string"
     end
 
-    -- Create target / cache directory
+    local expected_sha256 = source.sha256 or (type(source.url) == "table" and source.url.sha256) or (options and options.sha256)
+    local expected_sha1 = source.sha1 or (type(source.url) == "table" and source.url.sha1) or (options and options.sha1)
+    local expected_md5 = source.md5 or (type(source.url) == "table" and source.url.md5) or (options and options.md5)
+
+    if expected_sha256 and type(expected_sha256) == "string" then expected_sha256 = expected_sha256:lower():gsub("%s+", "") end
+    if expected_sha1 and type(expected_sha1) == "string" then expected_sha1 = expected_sha1:lower():gsub("%s+", "") end
+    if expected_md5 and type(expected_md5) == "string" then expected_md5 = expected_md5:lower():gsub("%s+", "") end
+
+    local script_name = options.script or "premake5.lua"
+    local script_file = path.join(target_dir, script_name)
+
+    -- Determine download filename and archive type
+    local clean_url = raw_url:gsub("%?.*$", ""):gsub("#.*$", "")
+    local filename = path.getname(clean_url)
+    if not filename or filename == "" then
+        filename = name .. ".zip"
+    end
+
+    local dest_path = path.join(target_dir, filename)
+    local is_arch = m.is_archive(filename)
+
+    -- Step 1: Check existing cache stamp
+    local stamp = read_fetch_stamp(target_dir)
+    if stamp and (stamp.url == raw_url or stamp.url == m.normalize_url(raw_url)) then
+        local file_present = os.isfile(script_file) or (not is_arch and os.isfile(dest_path)) or (is_arch and os.isdir(target_dir))
+        if file_present then
+            local checksums_match = true
+            if expected_sha256 and expected_sha256 ~= "" and stamp.sha256 ~= expected_sha256 then
+                checksums_match = false
+            end
+            if expected_sha1 and expected_sha1 ~= "" and stamp.sha1 ~= expected_sha1 then
+                checksums_match = false
+            end
+            if expected_md5 and expected_md5 ~= "" and stamp.md5 ~= expected_md5 then
+                checksums_match = false
+            end
+
+            if checksums_match then
+                if p.verbosef then
+                    p.verbosef("[fetch-url] Cache stamp valid for '%s'; reusing extracted files", name)
+                end
+                if os.isfile(script_file) then
+                    return true, script_file
+                elseif not is_arch and os.isfile(dest_path) then
+                    return true, dest_path
+                else
+                    return true, target_dir
+                end
+            end
+        end
+    end
+
+    -- Stamp invalid or missing: clean target directory for fresh extraction
+    m.force_rmdir(target_dir)
     local cache_created, cache_create_err = os.mkdir(target_dir)
     if not cache_created and cache_create_err and not os.isdir(target_dir) then
         return false, "Failed to create fetch cache directory: " .. cache_create_err
     end
 
-    -- Determine download filename from URL
-    local clean_url = raw_url:gsub("%?.*$", ""):gsub("#.*$", "")
-    local filename = path.getname(clean_url)
-    if not filename or filename == "" then
-        filename = name .. ".download"
+    -- Step 2: Download file to target directory
+    if p.info then
+        p.info("[fetch-url] Downloading '%s' from %s...", name, raw_url)
     end
 
-    local dest_path = path.join(target_dir, filename)
-
-    -- Download file
-    local ok, err = m.download_file(raw_url, dest_path, {
+    local dl_ok, dl_err = m.download_file(raw_url, dest_path, {
         headers = headers,
         progress = options.progress
     })
 
-    if not ok then
-        return false, err or ("Failed to download URL: " .. raw_url)
+    if not dl_ok then
+        m.force_rmdir(target_dir)
+        return false, dl_err or ("Failed to download archive for '" .. name .. "': " .. raw_url)
     end
 
-    -- Verify checksum integrity
+    -- Step 3: Verify integrity checksum
     local verified, verify_err = m.verify_file_checksum(dest_path, source, options)
     if not verified then
+        m.force_rmdir(target_dir)
         return false, verify_err or "Checksum verification failed"
     end
 
-    -- Handle archive extraction and root flattening
-    if m.is_archive(filename) then
+    -- Step 4: Extract Archive if needed
+    if is_arch then
+        if p.info then
+            p.info("[fetch-url] Extracting archive for '%s'...", name)
+        end
         local extract_ok, extract_err = m.extract_archive(dest_path, target_dir, options)
+        os.remove(dest_path) -- Clean up downloaded archive after extraction
+
         if not extract_ok then
+            m.force_rmdir(target_dir)
             return false, extract_err or ("Failed to extract archive: " .. dest_path)
         end
 
-        -- Delete downloaded archive after successful extraction
-        os.remove(dest_path)
-
-        -- Flatten single root enclosing folder if present
+        -- Step 5: Auto-flatten single root directory
         m.flatten_single_root_directory(target_dir, options)
-
-        -- Resolve script entry point
-        local script_name = options.script or "premake5.lua"
-        local script_file = path.join(target_dir, script_name)
-
-        if os.isfile(script_file) then
-            return true, script_file
-        end
-
-        return true, target_dir
     end
 
-    -- If the downloaded non-archive file is directly a premake/lua script or options.script specified
-    local script_name = options.script or "premake5.lua"
-    local script_file = path.join(target_dir, script_name)
+    -- Step 6: Write Stamp
+    write_fetch_stamp(target_dir, {
+        url = raw_url,
+        sha256 = expected_sha256 or "",
+        sha1 = expected_sha1 or "",
+        md5 = expected_md5 or "",
+        timestamp = os.time()
+    })
 
+    -- Step 7: Resolve script entry point
     if os.isfile(script_file) then
         return true, script_file
-    elseif os.isfile(dest_path) and (dest_path:sub(-4):lower() == ".lua") then
+    elseif not is_arch and os.isfile(dest_path) then
         return true, dest_path
     end
 
-    return true, dest_path
+    return true, target_dir
 end
 
+m.read_fetch_stamp = read_fetch_stamp
+m.write_fetch_stamp = write_fetch_stamp
 m.download_file = download_file
 m.fetch_url_source = fetch_url_source
 m.extract_url_info = extract_url_info

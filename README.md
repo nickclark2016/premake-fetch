@@ -529,10 +529,22 @@ To maintain a clean scope and lightweight core, `premake-fetch` intentionally ex
 
 ### 1. Unit Tests
 
-Run the full suite of unit tests verifying API signatures, git provider, git sync, git execution, sandboxing, overrides, shielding, grouping, field stripping, lifting patterns, and matrix mapping:
+Run the fast suite of unit tests verifying API signatures, git execution, sandboxing, overrides, shielding, grouping, field stripping, lifting patterns, and matrix mapping (~1-2 seconds):
 
 ```bash
 premake5 test
+```
+
+To run the complete test suite including slower Git synchronization, Git provider integration, and URL/archive extraction tests:
+
+```bash
+premake5 test --test-all
+```
+
+To run a specific test suite:
+
+```bash
+premake5 --test-only=fetch_sandbox test
 ```
 
 ### 2. End-to-End Build Validation

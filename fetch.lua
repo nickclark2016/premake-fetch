@@ -15,6 +15,17 @@ if newoption then
         trigger = "fetch-force-latest",
         description = "Force upgrade across major version mismatches in fetch dependencies"
     }
+
+    newoption {
+        trigger = "test-all",
+        description = "Run all unit tests, including slower network and I/O"
+    }
+
+    newoption {
+        trigger = "test-only",
+        value = "suite[.test]",
+        description = "When testing, run only the specified suite or test"
+    }
 end
 
 -- Default version policy: 'semver' (Strict SemVer) | 'latest' | 'first' | 'error'

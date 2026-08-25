@@ -7,11 +7,15 @@
 local p = premake
 local m = premake.modules.fetch
 
+function m.get_cache_dir()
+    return path.join(_WORKING_DIR, ".premake", "fetch_cache")
+end
+
 function m._execute_fetch(name, source, options, caller_dir)
     local caller_name = (options and options._caller_name) or (#m._fetch_stack > 0 and m._fetch_stack[#m._fetch_stack]) or "host"
     local effective_options = m.cascade_parent_options(options)
 
-    local CACHE_DIR = path.join(_WORKING_DIR, ".premake", "fetch_cache")
+    local CACHE_DIR = m.get_cache_dir()
     local target_dir = path.join(CACHE_DIR, name)
     local effective_caller_dir = effective_options.caller_dir or caller_dir or _WORKING_DIR
 
