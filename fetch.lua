@@ -491,26 +491,42 @@ local function force_rmdir(dir_path)
         return true
     end
 
-    -- Attempt 1: Standard Premake rmdir
+    -- Attempt 1: Standard Premake rmdir (succeeds if directory is empty or symlink)
     local ok, err = os.rmdir(dir_path)
-    if ok or not os.isdir(dir_path) then
+    if ok or (not os.isdir(dir_path) and not os.isfile(dir_path)) then
         return true
     end
 
-    -- Attempt 2: Platform-specific force removal
-    if os.ishost("windows") then
-        local win_path = path.translate(dir_path, "\\")
-        -- Strip read-only, hidden, and system attributes from all files, subdirectories, and .git folders
-        os.execute(string.format('attrib -r -s -h "%s\\.git" /s /d > NUL 2>&1', win_path))
-        os.execute(string.format('attrib -r -s -h "%s\\*.*" /s /d > NUL 2>&1', win_path))
-        os.execute(string.format('attrib -r -s -h "%s" > NUL 2>&1', win_path))
-        -- Force remove directory tree
-        os.execute(string.format('cmd /c rmdir /s /q "%s" > NUL 2>&1', win_path))
-    else
-        os.execute(string.format('rm -rf "%s" > /dev/null 2>&1', dir_path))
+    -- Attempt 2: Platform-specific force removal with retries
+    local is_win = os.ishost("windows")
+    local win_path = is_win and path.translate(dir_path, "\\") or nil
+
+    for attempt = 1, 5 do
+        if is_win then
+            -- Strip read-only, hidden, and system attributes from all files, subdirectories, and .git folders
+            os.execute(string.format('attrib -r -s -h "%s\\*" /s /d > NUL 2>&1', win_path))
+            os.execute(string.format('attrib -r -s -h "%s" > NUL 2>&1', win_path))
+            -- Force remove directory tree
+            os.execute(string.format('cmd /c rmdir /s /q "%s" > NUL 2>&1', win_path))
+        else
+            os.execute(string.format('rm -rf "%s" > /dev/null 2>&1', dir_path))
+        end
+
+        if not os.isdir(dir_path) and not os.isfile(dir_path) then
+            return true
+        end
+
+        -- Wait briefly for filesystem pending delete-on-close to settle
+        local deadline = os.clock() + 0.2
+        while (os.isdir(dir_path) or os.isfile(dir_path)) and os.clock() < deadline do
+        end
+
+        if not os.isdir(dir_path) and not os.isfile(dir_path) then
+            return true
+        end
     end
 
-    if os.isdir(dir_path) then
+    if os.isdir(dir_path) or os.isfile(dir_path) then
         return false, "Failed to remove locked directory: " .. dir_path
     end
 
@@ -519,11 +535,23 @@ end
 
 m.force_rmdir = force_rmdir
 
+local _git_available = nil
+local _git_version_err = nil
+
+local function check_git_available()
+    if _git_available == nil then
+        local git_ok, git_ver_or_err = git_exec({"--version"})
+        _git_available = git_ok
+        _git_version_err = git_ver_or_err
+    end
+    return _git_available, _git_version_err
+end
+
 local function fetch_git_source(name, source, options, target_dir)
     -- Check if git is available
-    local git_ok, git_ver_or_err = git_exec({"--version"})
+    local git_ok, git_ver_or_err = check_git_available()
     if not git_ok then
-        return false, "Git is not available on this system:\n" .. git_ver_or_err
+        return false, "Git is not available on this system:\n" .. tostring(git_ver_or_err)
     end
 
     local parent_dir = path.getdirectory(target_dir)
