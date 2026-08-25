@@ -22,6 +22,9 @@ m.version_policy = m.version_policy or "semver"
 -- Global exports registry and source tracking
 m.registry = m.registry or {}
 m._sources = m._sources or {}
+m.graph = m.graph or {}
+m._fetch_stack = m._fetch_stack or {}
+m._options_stack = m._options_stack or {}
 m._field_classification_cache = m._field_classification_cache or {}
 
 local semver = {}
@@ -352,9 +355,16 @@ function m.get(name)
     return m.registry[name]
 end
 
+function m.get_graph()
+    return m.graph
+end
+
 function m.reset()
     m.registry = {}
     m._sources = {}
+    m.graph = {}
+    m._fetch_stack = {}
+    m._options_stack = {}
     m._field_classification_cache = {}
     m.version_policy = "semver"
 end
@@ -1494,7 +1504,7 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
 
     -- Step 2: Also detect bare projects added directly to host_workspace
     for _, prj in ipairs(host_workspace.projects) do
-        if existing_projects[prj.name] == nil and not table.contains(lifted_projects, prj) then
+        if existing_projects[prj.name] == nil and not table.contains(lifted_projects, prj) and not prj._is_fetched then
             table.insert(lifted_projects, prj)
         end
     end
@@ -1523,38 +1533,175 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
 
     local script_exports = env.exports or exports
     local final_exports = finalize_exports(name, script_exports, result)
+
+    if m.graph and m.graph[name] then
+        m.graph[name].lifted_projects = {}
+        for _, prj in ipairs(lifted_projects) do
+            table.insert(m.graph[name].lifted_projects, prj.name)
+        end
+        m.graph[name].exports = final_exports
+    end
+
     return final_exports
 end
 
+local function cascade_parent_options(child_options)
+    local parent_options = m._options_stack[#m._options_stack]
+    if not parent_options then
+        return child_options or {}
+    end
+
+    local cascaded = {}
+    -- Copy parent cascaded fields
+    if parent_options.warnings ~= nil then
+        cascaded.warnings = parent_options.warnings
+    end
+    if parent_options.version_policy ~= nil then
+        cascaded.version_policy = parent_options.version_policy
+    end
+    if parent_options.inherit ~= nil then
+        if type(parent_options.inherit) == "table" then
+            cascaded.inherit = table.deepcopy(parent_options.inherit)
+        else
+            cascaded.inherit = parent_options.inherit
+        end
+    end
+
+    -- Solution group inheritance / composition
+    if parent_options.group ~= nil then
+        if child_options and child_options.group == false then
+            cascaded.group = false
+        elseif child_options and child_options.group then
+            cascaded.group = normalize_group_path(parent_options.group, child_options.group)
+        else
+            cascaded.group = parent_options.group
+        end
+    end
+
+    -- Apply explicit child overrides
+    if child_options then
+        for k, v in pairs(child_options) do
+            if k == "inherit" and type(cascaded.inherit) == "table" and type(v) == "table" then
+                for inh_k, inh_v in pairs(v) do
+                    cascaded.inherit[inh_k] = inh_v
+                end
+            elseif k == "group" then
+                if not parent_options.group then
+                    cascaded.group = v
+                end
+            else
+                cascaded[k] = v
+            end
+        end
+    end
+
+    return cascaded
+end
+
+local function push_fetch_stack(name, effective_options)
+    local idx = table.indexof(m._fetch_stack, name)
+    if idx then
+        local cycle = {}
+        for i = idx, #m._fetch_stack do
+            table.insert(cycle, m._fetch_stack[i])
+        end
+        table.insert(cycle, name)
+        error("Cyclic dependency detected in fetch():\n  " .. table.concat(cycle, " -> "), 0)
+    end
+    table.insert(m._fetch_stack, name)
+    table.insert(m._options_stack, effective_options or {})
+end
+
+local function pop_fetch_stack()
+    table.remove(m._fetch_stack)
+    table.remove(m._options_stack)
+end
+
+local function record_graph_node(name, norm_source, caller_name)
+    if not m.graph[name] then
+        m.graph[name] = {
+            name = name,
+            source = norm_source,
+            requested_by = {},
+            dependencies = {},
+            exports = {},
+            lifted_projects = {}
+        }
+    else
+        if norm_source and not m.graph[name].source then
+            m.graph[name].source = norm_source
+        end
+    end
+
+    local node = m.graph[name]
+    if caller_name and not table.contains(node.requested_by, caller_name) then
+        table.insert(node.requested_by, caller_name)
+    end
+
+    local parent = m._fetch_stack[#m._fetch_stack]
+    if parent and parent ~= name and m.graph[parent] then
+        if not table.contains(m.graph[parent].dependencies, name) then
+            table.insert(m.graph[parent].dependencies, name)
+        end
+    end
+
+    return node
+end
+
+m.cascade_parent_options = cascade_parent_options
+m.push_fetch_stack = push_fetch_stack
+m.pop_fetch_stack = pop_fetch_stack
+m.record_graph_node = record_graph_node
+
 function m._execute_fetch(name, source, options, caller_dir)
-    options = options or {}
+    local caller_name = (options and options._caller_name) or (#m._fetch_stack > 0 and m._fetch_stack[#m._fetch_stack]) or "host"
+    local effective_options = cascade_parent_options(options)
+
     local CACHE_DIR = path.join(_WORKING_DIR, ".premake", "fetch_cache")
     local target_dir = path.join(CACHE_DIR, name)
-    local effective_caller_dir = options.caller_dir or caller_dir or _WORKING_DIR
+    local effective_caller_dir = effective_options.caller_dir or caller_dir or _WORKING_DIR
 
-    local norm_source = normalize_source(source, options, effective_caller_dir)
+    local norm_source = normalize_source(source, effective_options, effective_caller_dir)
+    record_graph_node(name, norm_source, caller_name)
+
     if m._sources[name] ~= nil then
         if sources_equal(m._sources[name], norm_source) then
             p.warnOnce("fetch-duplicate-" .. name, "Dependency '%s' has already been fetched; reusing cached exports", name)
             return m.registry[name]
         else
-            local caller_name = get_caller_identity(options)
-            return resolve_semver_conflict(name, m._sources[name], norm_source, options, caller_name)
+            return resolve_semver_conflict(name, m._sources[name], norm_source, effective_options, caller_name)
         end
     end
 
-    local fetched, script_file_or_err = fetch_sources(name, source, options, target_dir, effective_caller_dir)
-    if not fetched then
-        error("Failed to fetch source: " .. name .. ": " .. script_file_or_err)
+    push_fetch_stack(name, effective_options)
+
+    local success, exports_or_err = pcall(function()
+        local fetched, script_file_or_err = fetch_sources(name, source, effective_options, target_dir, effective_caller_dir)
+        if not fetched then
+            error("Failed to fetch source: " .. name .. ": " .. script_file_or_err, 0)
+        end
+
+        local dependency_file = script_file_or_err
+        if dependency_file and os.isfile(dependency_file) then
+            local dep_dir = path.getdirectory(dependency_file)
+            local exports = sandboxed_include(name, dependency_file, dep_dir, effective_options, p.api.scope.current)
+            m._sources[name] = norm_source
+
+            if m.graph[name] then
+                m.graph[name].exports = exports
+            end
+
+            return exports
+        end
+    end)
+
+    pop_fetch_stack()
+
+    if not success then
+        error(exports_or_err, 0)
     end
 
-    local dependency_file = script_file_or_err
-    if dependency_file and os.isfile(dependency_file) then
-        local dep_dir = path.getdirectory(dependency_file)
-        local exports = sandboxed_include(name, dependency_file, dep_dir, options, p.api.scope.current)
-        m._sources[name] = norm_source
-        return exports
-    end
+    return exports_or_err
 end
 
 local function fetch_fn(name_or_args, source, options)
@@ -1586,6 +1733,12 @@ local function fetch_fn(name_or_args, source, options)
                 dep_options[k] = v
             end
         end
+
+        if type(source) == "table" then
+            for k, v in pairs(source) do
+                dep_options[k] = v
+            end
+        end
     elseif type(name_or_args) == "string" then
         dep_name = name_or_args
         if dep_name:match("^%s*$") then
@@ -1610,6 +1763,7 @@ end
 
 _G.fetch = setmetatable({
     get = m.get,
+    graph = m.get_graph,
     registry = m.registry
 }, {
     __call = function(self, ...)
