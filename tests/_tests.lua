@@ -14,5 +14,6 @@ return {
     "test_git_sync.lua",
     "test_git_provider.lua",
     "test_diamond_dependencies.lua",
-    "test_transitive_graph.lua"
+    "test_transitive_graph.lua",
+    "test_target_filtering.lua"
 }
