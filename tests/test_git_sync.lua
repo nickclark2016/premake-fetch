@@ -455,11 +455,11 @@ function suite.submoduleMismatchThrowsError()
     fetch("git_mismatch_dep", { git = origin_dir, submodules = false })
 
     local ok, err = pcall(function()
-        fetch("git_mismatch_dep", { git = origin_dir, submodules = true })
+        fetch("git_mismatch_dep", { git = origin_dir, submodules = true }, { version_policy = "error" })
     end)
 
     test.isfalse(ok)
-    test.isnotnil(err:find("already been fetched from a different source", 1, true))
+    test.isnotnil(err:find("conflict for dependency 'git_mismatch_dep'", 1, true))
 end
 
 function suite.isShallowRepoDetection()

@@ -121,10 +121,10 @@ function suite.duplicateFetchDifferentSourceFails()
     fetch({ name = "sandbox_dup_diff", path = "./fixtures/mock_lib" })
 
     local ok, err = pcall(function()
-        fetch({ name = "sandbox_dup_diff", path = "./fixtures/custom_lib" })
+        fetch({ name = "sandbox_dup_diff", path = "./fixtures/custom_lib", version_policy = "error" })
     end)
     test.isfalse(ok)
-    test.isnotnil(string.find(err, "has already been fetched from a different source", 1, true))
+    test.isnotnil(string.find(err, "conflict for dependency 'sandbox_dup_diff'", 1, true))
 end
 
 function suite.fetchGetReturnsNilForUnknownDependency()
