@@ -16,6 +16,7 @@ local _orig_outputof = nil
 local _orig_isfile = nil
 local _orig_isdir = nil
 local _orig_mkdir = nil
+local _orig_rmdir = nil
 local _orig_remove = nil
 local _orig_ishost = nil
 local _orig_warnOnce = nil
@@ -29,6 +30,7 @@ function suite.setup()
     _orig_isfile = os.isfile
     _orig_isdir = os.isdir
     _orig_mkdir = os.mkdir
+    _orig_rmdir = os.rmdir
     _orig_remove = os.remove
     _orig_ishost = os.ishost
     _orig_warnOnce = p.warnOnce
@@ -42,12 +44,14 @@ function suite.teardown()
     os.isfile = _orig_isfile
     os.isdir = _orig_isdir
     os.mkdir = _orig_mkdir
+    os.rmdir = _orig_rmdir
     os.remove = _orig_remove
     os.ishost = _orig_ishost
     p.warnOnce = _orig_warnOnce
     p.info = _orig_info
     m.reset()
 end
+
 
 --
 -- compute_file_hash tests
@@ -382,7 +386,11 @@ function suite.fetchUrlSourceVerifiesChecksumSuccess()
     p.http = {
         download = function(url, dest, opts) return "OK" end
     }
-    os.isdir = function() return true end
+    local existing_dirs = { ["build/test_dep"] = true }
+    os.isdir = function(d) return existing_dirs[d] == true end
+    os.mkdir = function(d) existing_dirs[d] = true; return true end
+    os.rmdir = function(d) existing_dirs[d] = nil; return true end
+    os.execute = function() return 0 end
     os.isfile = function(f)
         return f:find("test_dep.lua", 1, true) ~= nil
     end
@@ -404,17 +412,24 @@ function suite.fetchUrlSourceMismatchedChecksumDeletesFileAndFails()
     p.http = {
         download = function(url, dest, opts) return "OK" end
     }
-    os.isdir = function() return true end
-    os.isfile = function() return true end
-    os.ishost = function(h) return h == "windows" end
-    os.outputof = function(cmd)
-        return "hash:\r\n9999999999999999999999999999999999999999999999999999999999999999\r\nCertUtil: done.\r\n"
-    end
-
     local removed_file = nil
     os.remove = function(f)
         removed_file = f
         return true
+    end
+
+    local existing_dirs = { ["build/corrupt_dep"] = true }
+    os.isdir = function(d) return existing_dirs[d] == true end
+    os.mkdir = function(d) existing_dirs[d] = true; return true end
+    os.rmdir = function(d) existing_dirs[d] = nil; return true end
+    os.execute = function() return 0 end
+    os.isfile = function(f)
+        if removed_file and f == removed_file then return false end
+        return true
+    end
+    os.ishost = function(h) return h == "windows" end
+    os.outputof = function(cmd)
+        return "hash:\r\n9999999999999999999999999999999999999999999999999999999999999999\r\nCertUtil: done.\r\n"
     end
 
     local ok, err = pcall(function()
@@ -428,3 +443,4 @@ function suite.fetchUrlSourceMismatchedChecksumDeletesFileAndFails()
     test.isnotnil(removed_file)
     test.isnotnil(err:find("Integrity validation failed", 1, true))
 end
+

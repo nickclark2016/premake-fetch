@@ -36,18 +36,19 @@ local function force_rmdir(dir_path)
         return true
     end
 
-    -- Attempt 1: Standard Premake rmdir (succeeds if directory is empty or symlink)
+    -- Attempt 1: Standard Premake directory removal
     local ok, err = os.rmdir(dir_path)
     if ok or (not os.isdir(dir_path) and not os.isfile(dir_path)) then
         return true
     end
 
     -- Attempt 2: Platform-specific force removal with retries
-    local is_win = os.ishost("windows")
-    local win_path = is_win and path.translate(dir_path, "\\") or nil
+    -- Note: Always check the actual host OS (os.host()) for system shell command execution
+    local host_is_win = (os.host() == "windows")
+    local win_path = host_is_win and path.translate(dir_path, "\\") or nil
 
     for attempt = 1, 5 do
-        if is_win then
+        if host_is_win then
             -- Strip read-only, hidden, and system attributes from all files, subdirectories, and .git folders
             os.execute(string.format('attrib -r -s -h "%s\\*" /s /d > NUL 2>&1', win_path))
             os.execute(string.format('attrib -r -s -h "%s" > NUL 2>&1', win_path))
@@ -63,10 +64,10 @@ local function force_rmdir(dir_path)
 
         -- Settle pending delete-on-close handles
         if attempt < 5 then
-            if is_win then
-                os.execute("ping -n 1 127.0.0.1 > NUL 2>&1")
+            if host_is_win then
+                os.execute("ping -n 1 -w 100 127.0.0.1 > NUL 2>&1")
             else
-                os.execute("sleep 0.1 > /dev/null 2>&1")
+                os.execute("sleep 0.05 > /dev/null 2>&1 || true")
             end
         end
 
