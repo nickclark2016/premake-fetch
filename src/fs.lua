@@ -64,5 +64,23 @@ local function force_rmdir(dir_path)
     return true
 end
 
+local function has_cli_tool(tool_name)
+    if not tool_name or type(tool_name) ~= "string" or tool_name:match("^%s*$") then
+        return false
+    end
+    if m._tool_cache[tool_name] ~= nil then
+        return m._tool_cache[tool_name]
+    end
+    local check_cmd = os.ishost("windows")
+        and ("where " .. tool_name .. " > NUL 2>&1")
+        or ("which " .. tool_name .. " > /dev/null 2>&1")
+    local res = os.execute(check_cmd)
+    local available = (res == 0 or res == true)
+    m._tool_cache[tool_name] = available
+    return available
+end
+
+m._tool_cache = m._tool_cache or {}
 m.normalize_url = normalize_url
 m.force_rmdir = force_rmdir
+m.has_cli_tool = has_cli_tool

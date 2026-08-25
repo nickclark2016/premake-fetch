@@ -24,6 +24,7 @@ function m.reset()
     m._options_stack = {}
     m._field_classification_cache = {}
     m._dependency_projects = {}
+    m._tool_cache = {}
     m.version_policy = "semver"
 end
 
