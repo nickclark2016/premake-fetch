@@ -95,7 +95,7 @@ if not p.oven.filterBlocks then
         local blocks = {}
         local filter = (context and context.terms) or context or {}
 
-        if container.parent then
+        if container.parent and not container.noinherit then
             local parent_blocks = p.oven.filterBlocks(container.parent, context)
             for _, blk in ipairs(parent_blocks) do
                 table.insert(blocks, blk)
@@ -123,7 +123,7 @@ if not p.oven.filterBlocks then
 end
 
 p.override(p.configset, "compile", function(base, cset, filter)
-    if cset and cset.class and p.oven and p.oven.filterBlocks then
+    if cset and cset._is_fetched and p.oven and p.oven.filterBlocks then
         local result = p.configset.new()
         result.blocks = p.oven.filterBlocks(cset, filter)
         result.compiled = true

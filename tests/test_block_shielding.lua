@@ -327,3 +327,139 @@ function suite.multipleDependenciesWithIndependentPolicies()
     test.isequal("gcc", mock_c_cfg.toolset)
     test.isfalse(table.contains(mock_c_cfg.defines or {}, "SHARED_HOST_DEF=1"))
 end
+
+local function get_baked_project_config_with_usages(wks_name, prj_name, buildcfg, platform)
+    p.oven.bake()
+    local wks = p.global.getWorkspace(wks_name)
+    test.isnotnil(wks, "Workspace '" .. wks_name .. "' not found")
+    local prj = wks.projects[prj_name]
+    test.isnotnil(prj, "Project '" .. prj_name .. "' not found in baked workspace")
+    local cfg = p.project.getconfig(prj, buildcfg or "Debug", platform or "x64")
+    test.isnotnil(cfg, "Configuration not found for project '" .. prj_name .. "'")
+    return cfg, prj, wks
+end
+
+-- Test 10: Host usage() + filter('kind:...') isolation
+function suite.hostUsageKindFilterIsolation()
+    workspace "HostUsageKindWorkspace"
+        configurations { "Debug", "Release" }
+        platforms { "x64" }
+        defaultplatform "x64"
+        location "build_host_usage_kind"
+
+        fetch("mock_lib", {
+            path = "./fixtures/mock_lib"
+        })
+
+        project "HostStaticProvider"
+            kind "StaticLib"
+            language "C++"
+            defines { "PROVIDER_PRIVATE_DEF=1" }
+            files { "src/main.cpp" }
+
+            usage "INTERFACE"
+                defines { "INTERFACE_COMMON_DEF=1" }
+
+                filter "kind:StaticLib"
+                    links { "extra_static_dep" }
+                    defines { "STATIC_ONLY_DEF=1" }
+
+                filter {}
+
+        project "HostConsoleConsumer"
+            kind "ConsoleApp"
+            language "C++"
+            files { "src/main.cpp" }
+            uses { "HostStaticProvider" }
+
+    local consumer_cfg, _, wks = get_baked_project_config_with_usages("HostUsageKindWorkspace", "HostConsoleConsumer", "Debug", "x64")
+    local usg = p.project.findusage(wks.projects["HostStaticProvider"], "INTERFACE")
+    local usg_cfg = usg and usg.configs and usg.configs["Debugx64"]
+
+    test.isnil(usg_cfg and usg_cfg.kind, "usage('INTERFACE') must not inherit parent project's kind")
+    test.istrue(table.contains(consumer_cfg.defines or {}, "INTERFACE_COMMON_DEF=1"))
+    test.isfalse(table.contains(consumer_cfg.defines or {}, "PROVIDER_PRIVATE_DEF=1"), "usage('INTERFACE') must not leak parent project's private defines")
+    test.isfalse(table.contains(consumer_cfg.defines or {}, "STATIC_ONLY_DEF=1"), "Host usage filter('kind:StaticLib') must not leak into usage blocks")
+    test.isfalse(table.contains(consumer_cfg.links or {}, "extra_static_dep"), "Host usage filter('kind:StaticLib') links must not leak to ConsoleApp consumer")
+end
+
+-- Test 11: Host project filename/uuid scoping (no out-of-scope warnings)
+function suite.hostProjectFilenameUuidScoping()
+    workspace "HostScopingWorkspace"
+        configurations { "Debug", "Release" }
+        platforms { "x64" }
+        defaultplatform "x64"
+        location "build_host_scoping"
+
+        fetch("mock_lib", {
+            path = "./fixtures/mock_lib"
+        })
+
+        group "Engine/Core"
+            project "HostSubProjectA"
+                kind "StaticLib"
+                language "C++"
+                filename "HostSubProjectA_Custom"
+                uuid "11111111-2222-3333-4444-555555555555"
+                files { "src/main.cpp" }
+
+            project "HostSubProjectB"
+                kind "ConsoleApp"
+                language "C++"
+                filename "HostSubProjectB_Custom"
+                uuid "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+                files { "src/main.cpp" }
+        group ""
+
+    local wks = p.global.getWorkspace("HostScopingWorkspace")
+    test.isnotnil(wks)
+
+    local captured_warnings = {}
+    local orig_warnOnce = p.warnOnce
+    p.warnOnce = function(key, msg, ...)
+        local formatted = string.format(msg, ...)
+        table.insert(captured_warnings, formatted)
+    end
+
+    local ok, err = pcall(function()
+        p.oven.bakeWorkspace(wks)
+    end)
+
+    p.warnOnce = orig_warnOnce
+    test.istrue(ok, "bakeWorkspace failed: " .. tostring(err))
+
+    for _, w in ipairs(captured_warnings) do
+        test.isfalse(w:find("differs from project", 1, true) ~= nil, "Unexpected out-of-scope warning: " .. w)
+    end
+end
+
+-- Test 12: Fetched project with usage + filter blocks
+function suite.fetchedProjectUsageWithFilter()
+    workspace "FetchedUsageFilterWorkspace"
+        configurations { "Debug", "Release" }
+        platforms { "x64" }
+        defaultplatform "x64"
+        location "build_fetched_usage_filter"
+
+        fetch("usage_filter_lib", {
+            path = "./fixtures/usage_filter_lib"
+        })
+
+        project "HostApp"
+            kind "ConsoleApp"
+            language "C++"
+            files { "src/main.cpp" }
+            uses { "UsageFilterDep" }
+
+    local debug_cfg = get_baked_project_config_with_usages("FetchedUsageFilterWorkspace", "HostApp", "Debug", "x64")
+    local wks = p.global.getWorkspace("FetchedUsageFilterWorkspace")
+    local release_cfg = p.project.getconfig(wks.projects["HostApp"], "Release", "x64")
+
+    test.istrue(table.contains(debug_cfg.defines or {}, "DEP_INTERFACE_BASE=1"))
+    test.istrue(table.contains(debug_cfg.defines or {}, "DEP_INTERFACE_DEBUG=1"))
+    test.isfalse(table.contains(debug_cfg.defines or {}, "DEP_INTERFACE_STATIC_ONLY=1"), "Fetched project's kind:StaticLib must not leak into its usage('INTERFACE')")
+
+    test.istrue(table.contains(release_cfg.defines or {}, "DEP_INTERFACE_BASE=1"))
+    test.isfalse(table.contains(release_cfg.defines or {}, "DEP_INTERFACE_DEBUG=1"))
+    test.isfalse(table.contains(release_cfg.defines or {}, "DEP_INTERFACE_STATIC_ONLY=1"))
+end
