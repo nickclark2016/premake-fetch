@@ -321,3 +321,73 @@ function suite.bakeVerification()
     -- 4. Platform defines are active in Debug on x64
     test.istrue(table.contains(dbg_cfg.defines, "PRJ_X86_64=1"), "PRJ_X86_64 should be active in Debug on x64 platform")
 end
+
+-- Test 9: Project usage blocks are remapped with config_map and platform_map
+function suite.projectUsageRemap()
+    workspace "UsageMappingHostWks"
+        configurations { "Debug", "RelWithDebugInfo" }
+        platforms { "x64" }
+        defaultplatform "x64"
+        location "build_usage_mapping"
+
+        fetch("config_mapping_usages_lib", {
+            path = "./fixtures/config_mapping_usages_lib"
+        }, {
+            config_map = {
+                ["RelWithDebugInfo"] = "Release"
+            },
+            platform_map = {
+                ["x64"] = "Win64"
+            }
+        })
+
+        project "UsageConsumerApp"
+            kind "ConsoleApp"
+            language "C++"
+            uses { "ConfigMappingUsageDep", "dep_named_usage" }
+
+    p.oven.bake()
+    local wks = p.global.getWorkspace("UsageMappingHostWks")
+    local prj = wks.projects["UsageConsumerApp"]
+    test.isnotnil(prj)
+    local rel_cfg = p.project.getconfig(prj, "RelWithDebugInfo", "x64")
+    local dbg_cfg = p.project.getconfig(prj, "Debug", "x64")
+
+    test.istrue(table.contains(rel_cfg.defines, "DEP_REL_USAGE=1"), "DEP_REL_USAGE should be active in RelWithDebugInfo|x64")
+    test.istrue(table.contains(rel_cfg.defines, "DEP_WIN64_USAGE=1"), "DEP_WIN64_USAGE should be active in RelWithDebugInfo|x64")
+    test.istrue(table.contains(rel_cfg.defines, "DEP_NAMED_REL_USAGE=1"), "DEP_NAMED_REL_USAGE should be active in RelWithDebugInfo|x64")
+
+    test.isfalse(table.contains(dbg_cfg.defines or {}, "DEP_REL_USAGE=1"), "DEP_REL_USAGE should not be active in Debug|x64")
+    test.isfalse(table.contains(dbg_cfg.defines or {}, "DEP_NAMED_REL_USAGE=1"), "DEP_NAMED_REL_USAGE should not be active in Debug|x64")
+    test.istrue(table.contains(dbg_cfg.defines, "DEP_WIN64_USAGE=1"), "DEP_WIN64_USAGE should be active in Debug|x64")
+end
+
+-- Test 10: Workspace-level usage blocks are remapped with config_map (and host collisions are not mutated)
+function suite.workspaceUsageRemap()
+    workspace "WksUsageMappingHostWks"
+        configurations { "Debug", "RelWithDebugInfo" }
+        platforms { "x64" }
+        defaultplatform "x64"
+        location "build_wks_usage_mapping"
+
+        fetch("config_mapping_usages_lib", {
+            path = "./fixtures/config_mapping_usages_lib"
+        }, {
+            config_map = {
+                ["RelWithDebugInfo"] = "Release"
+            }
+        })
+
+    local wks = p.global.getWorkspace("WksUsageMappingHostWks")
+    test.isnotnil(wks)
+    test.isnotnil(wks.usages)
+
+    local ws_usg = wks.usages["dep_ws_usage"]
+    test.isnotnil(ws_usg, "Lifted workspace usage 'dep_ws_usage' should exist")
+    test.isnotnil(ws_usg.blocks and ws_usg.blocks[1], "Lifted workspace usage should have a block")
+
+    local filters = ws_usg.blocks[1]._filters or (ws_usg.blocks[1]._criteria and ws_usg.blocks[1]._criteria.terms)
+    test.isnotnil(filters)
+    test.istrue(table.contains(filters, "configurations:RelWithDebugInfo"), "Workspace usage filter should be remapped to configurations:RelWithDebugInfo")
+    test.isfalse(table.contains(filters, "configurations:Release"), "Workspace usage filter should no longer contain configurations:Release")
+end

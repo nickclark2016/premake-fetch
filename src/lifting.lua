@@ -13,10 +13,14 @@ local m = premake.modules.fetch
 --
 -- @param source_wks table: Dependency workspace object.
 -- @param target_wks table: Host workspace object.
+-- @param options table|nil: Fetch options (optional, used for config_map/platform_map remapping).
 ---
-local function lift_workspace_usages(source_wks, target_wks)
+local function lift_workspace_usages(source_wks, target_wks, options)
     if not source_wks.usages then return end
     target_wks.usages = target_wks.usages or {}
+
+    local config_map = options and options.config_map
+    local platform_map = options and options.platform_map
 
     for _, usg in ipairs(source_wks.usages) do
         table.insert(target_wks.usages, usg)
@@ -24,6 +28,11 @@ local function lift_workspace_usages(source_wks, target_wks)
             p.warnOnce("fetch-usage-collision-" .. usg.name, "Workspace usage '%s' from '%s' collided with existing usage; host usage retained", usg.name, source_wks.name)
         else
             target_wks.usages[usg.name] = usg
+            if config_map or platform_map then
+                for _, block in ipairs(usg.blocks or {}) do
+                    m.remap_block_filters(block, config_map, platform_map)
+                end
+            end
         end
         usg.workspace = target_wks
     end
@@ -104,7 +113,7 @@ local function sandboxed_include(name, script_file, dep_dir, options, host_works
         if p.verbosef then
             p.verbosef("[fetch] Lifting projects from workspace %s into workspace %s", wks.name, host_workspace.name)
         end
-        lift_workspace_usages(wks, host_workspace)
+        lift_workspace_usages(wks, host_workspace, options)
 
         local workspace_blocks = wks.blocks
         for _, prj in ipairs(wks.projects) do

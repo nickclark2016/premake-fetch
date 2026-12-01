@@ -194,6 +194,13 @@ local function apply_matrix_mapping(prj, options)
     for _, block in ipairs(blocks) do
         remap_block_filters(block, config_map, platform_map)
     end
+
+    local usages = prj.usages or {}
+    for _, usg in ipairs(usages) do
+        for _, block in ipairs(usg.blocks or {}) do
+            remap_block_filters(block, config_map, platform_map)
+        end
+    end
 end
 
 ---
